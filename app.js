@@ -983,7 +983,7 @@ function updateFeedingFields() {
   $("#breastMethodFields").hidden = !isBreast;
   $("#nurseMinutesField").hidden = !isDirect;
   $("#feedingAmountHint").textContent = isDirect ? "（毫升，选填，亲喂一般不用填）" : "（毫升）";
-  $("#feedingAmountInput").placeholder = isDirect ? "不知道可以留空" : "例如 90";
+  $("#feedingAmountInput").placeholder = isDirect ? "不知道可以留空" : "例如 120";
 }
 
 function openModal(type, recordToEdit = null) {

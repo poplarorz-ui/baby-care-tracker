@@ -7,6 +7,7 @@
     <meta name="description" content="简单好用的宝宝吃奶、排泄照护记录工具，按日龄提示成长阶段重点" />
     <title>宝宝照护日记</title>
     <link rel="stylesheet" href="styles.css?v=20261026-01" />
+    <link rel="stylesheet" href="vocab.css?v=20261205-01" />
   </head>
   <body>
     <div class="page-shell">
@@ -23,6 +24,11 @@
           <button class="data-button" id="dataButton" type="button" aria-label="打开数据管理">
             <span class="data-button-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7c0 1.7 3.1 3 7 3s7-1.3 7-3-3.1-3-7-3-7 1.3-7 3Zm0 0v5c0 1.7 3.1 3 7 3s7-1.3 7-3V7M5 12v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5"/></svg></span>
             <span><strong>数据管理</strong><small id="historyStatus">正在恢复历史数据…</small></span>
+          </button>
+          <button class="data-button vocab-button" id="vocabButton" type="button" aria-label="打开考研背单词">
+            <span class="data-button-icon vocab-button-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10.3 5.2 8 4.6 4.5 4.6v13c3.5 0 5.8.6 7.5 1.9 1.7-1.3 4-1.9 7.5-1.9v-13c-3.5 0-5.8.6-7.5 1.9Zm0 0v13"/></svg></span>
+            <b class="vocab-badge" id="vocabEntryBadge" hidden></b>
+            <span><strong>背单词</strong><small id="vocabEntryHint">考研大纲 5530 词</small></span>
           </button>
         </div>
       </header>
@@ -380,5 +386,6 @@
 
     <script src="care-guide.js?v=20261026-02"></script>
     <script src="app.js?v=20261119-01"></script>
+    <script src="vocab.js?v=20261205-01"></script>
   </body>
 </html>

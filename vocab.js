@@ -7,6 +7,7 @@
   const STORE_KEY = "kaoyan-vocab-progress-v1";
   const CLOUD_PATH = "vocab-progress.json";
   const WORDS_SRC = "vocab-words.js?v=20261205-01";
+  const GLOSS_SRC = "vocab-gloss.js?v=20261205-01";
   const DAY_MS = 86400000;
   const DAY_START_HOUR = 4; // 凌晨 4 点前仍算前一天，夜里起来背不会被算成第二天
   // FSRS-4.5 默认参数，目标记住率 90%
@@ -182,6 +183,24 @@
       if (result.length >= count) break;
     }
     return result;
+  }
+
+  let gloss = null; // 例句中出现的词形 -> [音标, 释义, 词典词条, 原形]
+  let glossPromise = null;
+
+  function loadGloss() {
+    if (gloss) return Promise.resolve();
+    if (glossPromise) return glossPromise;
+    glossPromise = new Promise((resolve, reject) => {
+      const adopt = () => { gloss = window.KAOYAN_GLOSS; resolve(); };
+      if (window.KAOYAN_GLOSS) return adopt();
+      const script = document.createElement("script");
+      script.src = GLOSS_SRC;
+      script.onload = () => (window.KAOYAN_GLOSS ? adopt() : reject(new Error("gloss-missing")));
+      script.onerror = () => { script.remove(); reject(new Error("gloss-load-failed")); };
+      document.head.appendChild(script);
+    }).catch((error) => { glossPromise = null; throw error; });
+    return glossPromise;
   }
 
   /* ---------- 统计 ---------- */
@@ -470,6 +489,7 @@
       if (!panelOpen() || view !== "home") return;
       renderHome();
       cloudSync();
+      loadGloss().catch(() => { /* 点词时会再试一次 */ });
     }).catch(() => {
       if (panelOpen()) panel.innerHTML = `${headerHtml()}<p class="vocab-loading">词库载入失败，请检查网络后重试。</p><button class="vocab-primary" data-act="retry" type="button">重新载入</button>`;
     });
@@ -579,7 +599,7 @@
             <li>如实评分：<b>忘了</b> = 想不起来或想错；<b>模糊</b> = 想了很久才对；<b>认识</b> = 很快想起；<b>太简单</b> = 不用想。</li>
           </ul>
         </details>
-        <p class="vocab-footnote"><span id="vocabSyncNote"></span>词库来自 <a href="https://github.com/exam-data/NETEMVocabulary" target="_blank" rel="noreferrer">exam-data/NETEMVocabulary</a>（CC BY-NC-SA 4.0），例句多取自考研真题，译文为机器翻译。</p>
+        <p class="vocab-footnote"><span id="vocabSyncNote"></span>词库来自 <a href="https://github.com/exam-data/NETEMVocabulary" target="_blank" rel="noreferrer">exam-data/NETEMVocabulary</a>（CC BY-NC-SA 4.0），例句多取自考研真题，译文为机器翻译；例句点词释义来自 <a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noreferrer">ECDICT</a>（MIT）。</p>
       </div>`;
     renderSyncNote();
   }
@@ -591,11 +611,56 @@
     node.textContent = text ? `${text} ` : "";
   }
 
-  function highlight(sentence, word) {
-    const safe = esc(sentence);
-    const stem = word.length > 4 ? word.replace(/(e|y)$/i, "") : word;
-    const pattern = new RegExp(`\\b(${stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[a-z]*)`, "gi");
-    return safe.replace(pattern, "<mark>$1</mark>");
+  // 例句拆成可点的单词；当前背的词（含词形变化）高亮
+  function sentenceHtml(sentence, word) {
+    const stem = (word.length > 4 ? word.replace(/(e|y)$/i, "") : word).toLowerCase();
+    const token = /[A-Za-z]+(?:['’][A-Za-z]+)*/g;
+    let html = "";
+    let last = 0;
+    let match;
+    while ((match = token.exec(sentence))) {
+      const key = match[0].replace(/’/g, "'").toLowerCase();
+      html += esc(sentence.slice(last, match.index));
+      html += `<span class="vocab-tok${key.startsWith(stem) ? " target" : ""}" data-act="gloss" data-value="${esc(key)}">${esc(match[0])}</span>`;
+      last = match.index + match[0].length;
+    }
+    return html + esc(sentence.slice(last));
+  }
+
+  function glossHtml(key) {
+    if (!gloss) return '<p class="vocab-gloss-empty">正在载入释义…</p>';
+    const base = key.replace(/'s$/, "").replace(/s'$/, "s");
+    const item = gloss[key] || gloss[base];
+    const syllabus = wordIndex.get(key) || wordIndex.get(base) || (item && (wordIndex.get(item[3]) || wordIndex.get(item[2])));
+    if (!item && !syllabus) return `<p class="vocab-gloss-empty"><b lang="en">${esc(key)}</b> 暂无释义（多为人名、地名或原文拼写）</p>`;
+    const shown = (item && item[2]) || (gloss[key] || !item ? key : base);
+    const lemma = item && item[3] && item[3].toLowerCase() !== shown.toLowerCase() ? item[3] : "";
+    const lemmaItem = lemma ? gloss[lemma.toLowerCase()] : null;
+    const phonetic = syllabus && syllabus[0].toLowerCase() === shown.toLowerCase() ? syllabus[1] : item && item[0] ? `/${item[0]}/` : "";
+    const lines = (text) => esc(text).split("\n").join("<br>");
+    return `<p class="vocab-gloss-head"><b lang="en">${esc(shown)}</b>${phonetic ? `<span lang="en">${esc(phonetic)}</span>` : ""}<button data-act="speak" data-value="${esc(shown)}" type="button" aria-label="朗读 ${esc(shown)}">🔊</button></p>
+      ${item && item[1] ? `<p>${lines(item[1])}</p>` : ""}
+      ${lemma ? `<p class="vocab-gloss-lemma">原形 <b lang="en">${esc(lemma)}</b>${lemmaItem && lemmaItem[1] ? `<br>${lines(lemmaItem[1])}` : ""}</p>` : ""}
+      ${syllabus ? `<p class="vocab-gloss-syllabus"><i>大纲词</i><span lang="en">${esc(syllabus[0])}</span> ${esc(syllabus[2])}</p>` : ""}`;
+  }
+
+  function showGloss(target) {
+    const box = panel.querySelector(".vocab-gloss");
+    if (!box) return;
+    const wasActive = target.classList.contains("active");
+    panel.querySelectorAll(".vocab-tok.active").forEach((node) => node.classList.remove("active"));
+    if (wasActive) { box.hidden = true; box.innerHTML = ""; return; }
+    target.classList.add("active");
+    const key = target.dataset.value;
+    box.hidden = false;
+    box.innerHTML = glossHtml(key);
+    if (!gloss) {
+      loadGloss().then(() => {
+        if (target.isConnected && target.classList.contains("active")) box.innerHTML = glossHtml(key);
+      }).catch(() => {
+        if (target.isConnected && target.classList.contains("active")) box.innerHTML = '<p class="vocab-gloss-empty">释义载入失败，请检查网络后再点一次。</p>';
+      });
+    }
   }
 
   function renderStudy() {
@@ -615,7 +680,7 @@
     const back = session.revealed ? `
       <div class="vocab-answer">
         <p class="vocab-meaning">${esc(entry[2])}</p>
-        ${entry[3] ? `<blockquote><p>${highlight(entry[3], entry[0])}</p><p class="vocab-translation">${esc(entry[4])}</p><p class="vocab-source">${esc(entry[5])}${entry[6] ? ` · 考研真题出现 ${entry[6]} 次` : ""}</p></blockquote>` : ""}
+        ${entry[3] ? `<blockquote><p lang="en">${sentenceHtml(entry[3], entry[0])}</p><div class="vocab-gloss" hidden aria-live="polite"></div><p class="vocab-translation">${esc(entry[4])}</p><p class="vocab-source">${esc(entry[5])}${entry[6] ? ` · 考研真题出现 ${entry[6]} 次` : ""} · 点例句里的单词看释义</p></blockquote>` : ""}
       </div>` : `<p class="vocab-prompt">先在心里说出中文意思，再看答案</p>`;
     const footer = session.revealed
       ? `<div class="vocab-grades" style="grid-template-columns:repeat(${grades.length},1fr)">${grades.map(([grade, label, tone]) => `<button class="${tone}" data-act="rate" data-value="${grade}" type="button"><b>${label}</b><small>${intervalLabel(card, current.k === "l" && grade === 4 ? 3 : grade, day)}</small></button>`).join("")}</div>`
@@ -666,7 +731,8 @@
     else if (act === "extra") { logEntry(today())[L_EXTRA] += EXTRA_BATCH; saveState(); buildSession(); renderStudy(); }
     else if (act === "home") { session = null; renderHome(); if (dirty) cloudSync(); }
     else if (act === "pace" || act === "adopt") updateSettings({ newPerDay: clamp(Number(target.dataset.value) || 40, 5, 300) });
-    else if (act === "speak") { event.stopPropagation(); if (session && session.cur) speak(session.cur.w); }
+    else if (act === "speak") { event.stopPropagation(); if (target.dataset.value) speak(target.dataset.value); else if (session && session.cur) speak(session.cur.w); }
+    else if (act === "gloss") showGloss(target);
     else if (act === "reveal") { if (session && session.cur && !session.revealed) { session.revealed = true; renderStudy(); } }
     else if (act === "rate") rate(Number(target.dataset.value));
     else if (act === "undo") undo();

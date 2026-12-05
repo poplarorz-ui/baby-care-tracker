@@ -105,3 +105,21 @@
   .vocab-field { flex-wrap: wrap; gap: 7px; }
   .vocab-field > span { width: 100%; }
 }
+
+/* 例句点词释义 */
+.vocab-tok { border-radius: 4px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.vocab-tok:hover { background: #f3ebe6; }
+.vocab-tok.target { padding: 0 2px; color: #c2513f; background: #ffe6df; font-weight: 700; }
+.vocab-tok.active { color: #fff; background: #ef786b; box-shadow: 0 0 0 2px #ef786b; }
+.vocab-gloss { margin-top: 10px; padding: 11px 13px; border: 1px solid #f3d9d1; border-radius: 12px; background: #fff; }
+.vocab-answer blockquote .vocab-gloss p { margin: 0; color: #4f4642; font-size: 14px; line-height: 1.6; }
+.vocab-answer blockquote .vocab-gloss p + p { margin-top: 6px; }
+.vocab-answer blockquote .vocab-gloss-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; }
+.vocab-gloss-head b { font-family: Georgia, "Times New Roman", serif; font-size: 18px; color: var(--ink); }
+.vocab-gloss-head span { color: #8a7a73; font-family: "Segoe UI", "Lucida Sans Unicode", "Noto Sans", sans-serif; font-size: 13px; }
+.vocab-gloss-head button { margin-left: auto; padding: 3px 8px; border: 0; border-radius: 8px; background: #f8f3f0; font-size: 14px; }
+.vocab-answer blockquote .vocab-gloss-lemma { padding-top: 6px; border-top: 1px dashed var(--line); color: #6f635e; font-size: 13px; }
+.vocab-answer blockquote .vocab-gloss-syllabus { padding-top: 6px; border-top: 1px dashed var(--line); font-size: 13px; }
+.vocab-gloss-syllabus i { margin-right: 6px; padding: 1px 6px; border-radius: 6px; color: #33795a; background: #e9f7f0; font-size: 11px; font-style: normal; font-weight: 700; }
+.vocab-gloss-syllabus span { font-weight: 700; }
+.vocab-answer blockquote .vocab-gloss-empty { color: #8a7a73; font-size: 13px; }

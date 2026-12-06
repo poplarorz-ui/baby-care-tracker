@@ -7,7 +7,7 @@
   const STORE_KEY = "kaoyan-vocab-progress-v1";
   const CLOUD_PATH = "vocab-progress.json";
   const WORDS_SRC = "vocab-words.js?v=20261205-01";
-  const GLOSS_SRC = "vocab-gloss.js?v=20261205-01";
+  const GLOSS_SRC = "vocab-gloss.js?v=20261206-01";
   const DAY_MS = 86400000;
   const DAY_START_HOUR = 4; // 凌晨 4 点前仍算前一天，夜里起来背不会被算成第二天
   // FSRS-4.5 默认参数，目标记住率 90%
@@ -46,7 +46,8 @@
   /* ---------- 进度存取 ---------- */
 
   function emptyState() {
-    return { v: 1, settings: { newPerDay: 40, examDate: "", autoSpeak: true, ts: 0 }, cards: {}, log: {} };
+    // fresh：[日期, 当天新学的词]，用于“今日清单”
+    return { v: 1, settings: { newPerDay: 40, examDate: "", autoSpeak: true, ts: 0 }, cards: {}, log: {}, fresh: [0, []] };
   }
 
   function validCard(card) {
@@ -62,6 +63,9 @@
     if (dateInputToDay(settings.examDate) !== null) state.settings.examDate = settings.examDate;
     if (typeof settings.autoSpeak === "boolean") state.settings.autoSpeak = settings.autoSpeak;
     state.settings.ts = Number(settings.ts) || 0;
+    if (Array.isArray(raw.fresh) && Number.isFinite(raw.fresh[0]) && Array.isArray(raw.fresh[1])) {
+      state.fresh = [raw.fresh[0], [...new Set(raw.fresh[1].filter((word) => typeof word === "string"))]];
+    }
     if (raw.cards && typeof raw.cards === "object") {
       for (const [word, card] of Object.entries(raw.cards)) if (validCard(card)) state.cards[word] = card.slice(0, 8);
     }
@@ -187,12 +191,47 @@
 
   let gloss = null; // 例句中出现的词形 -> [音标, 释义, 词典词条, 原形]
   let glossPromise = null;
+  let family = {}; // 大纲词 -> "派生词|派生词"
+
+  const POS_NAMES = { a: "adj.", vt: "vt.", vi: "vi.", v: "v.", n: "n.", adv: "adv.", prep: "prep.", conj: "conj.", pron: "pron.", art: "art.", num: "num.", interj: "int.", aux: "aux.", pl: "pl." };
+
+  // 把词典释义拆成 [词性, 释义] 行；没有词性标注的行词性为空
+  function posLines(word) {
+    const item = gloss && (gloss[word.toLowerCase()] || gloss[word]);
+    if (!item || !item[1]) return [];
+    return item[1].split("\n").map((line) => {
+      const match = /^([a-z]+)\.\s*(.*)$/.exec(line);
+      return match && POS_NAMES[match[1]] ? [POS_NAMES[match[1]], match[2]] : ["", line];
+    });
+  }
+
+  function posTags(word) {
+    return [...new Set(posLines(word).map((line) => line[0]).filter(Boolean))].join(" ");
+  }
+
+  function shortGloss(word) {
+    const line = posLines(word).find((item) => item[1]);
+    if (!line) return "";
+    const text = line[1].replace(/\(.*?\)|（.*?）|\[.*?\]/g, "").trim();
+    const parts = text.split(/[,，;；]/).map((part) => part.trim()).filter(Boolean);
+    return parts.slice(0, 2).join("，").slice(0, 16);
+  }
+
+  // 卡片背面：按词性分列的释义 + 派生词
+  function detailHtml(word) {
+    if (!gloss) return "";
+    const lines = posLines(word).filter((line) => line[0]);
+    const members = (family[word] || "").split("|").filter(Boolean);
+    const posHtml = lines.length ? `<ul class="vocab-pos">${lines.map(([pos, text]) => `<li><i>${pos}</i>${esc(text)}</li>`).join("")}</ul>` : "";
+    const familyHtml = members.length ? `<div class="vocab-family"><h4>派生词</h4>${members.map((member) => `<button data-act="speak" data-value="${esc(member)}" type="button"><b lang="en">${esc(member)}</b><i>${posTags(member)}</i><span>${esc(shortGloss(member))}</span>${wordIndex.has(member) ? "<em>大纲</em>" : ""}</button>`).join("")}</div>` : "";
+    return posHtml + familyHtml;
+  }
 
   function loadGloss() {
     if (gloss) return Promise.resolve();
     if (glossPromise) return glossPromise;
     glossPromise = new Promise((resolve, reject) => {
-      const adopt = () => { gloss = window.KAOYAN_GLOSS; resolve(); };
+      const adopt = () => { gloss = window.KAOYAN_GLOSS; family = window.KAOYAN_FAMILY || {}; resolve(); };
       if (window.KAOYAN_GLOSS) return adopt();
       const script = document.createElement("script");
       script.src = GLOSS_SRC;
@@ -289,9 +328,49 @@
     else session.cur = null;
   }
 
+  function freshToday(day) {
+    if (state.fresh[0] !== day) state.fresh = [day, []];
+    return state.fresh[1];
+  }
+
+  // 今日清单：今天新学的词和今天复习过的词（直接标“太简单”的熟词不算）
+  function todayWords() {
+    const day = today();
+    const fresh = (state.fresh[0] === day ? state.fresh[1] : []).filter((word) => state.cards[word] && wordIndex.has(word));
+    const freshSet = new Set(fresh);
+    const reviewed = [];
+    for (const [word, card] of Object.entries(state.cards)) {
+      if (card[LAST] !== day || freshSet.has(word) || !wordIndex.has(word)) continue;
+      if (card[REPS] === 1 && card[S] === KNOWN_STABILITY) continue;
+      reviewed.push(word);
+    }
+    return { day, fresh, reviewed };
+  }
+
+  // 重温：把今天的词再过一遍，只加深印象，不改动复习安排，可以反复来
+  function startCram() {
+    const { fresh, reviewed } = todayWords();
+    const pool = [...fresh, ...reviewed];
+    for (let index = pool.length - 1; index > 0; index -= 1) {
+      const swap = Math.floor(Math.random() * (index + 1));
+      [pool[index], pool[swap]] = [pool[swap], pool[index]];
+    }
+    if (!pool.length) return renderList();
+    session = { cram: true, total: pool.length, main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0, missed: new Set() };
+    advance();
+    renderStudy();
+  }
+
   function rate(grade) {
     const current = session && session.cur;
     if (!current || !session.revealed) return;
+    if (session.cram) {
+      session.tick += 1;
+      if (grade <= 2) { session.missed.add(current.w); session.learn.push({ w: current.w, at: session.tick + 4 }); }
+      else session.done += 1;
+      advance();
+      return renderStudy();
+    }
     const day = today();
     const word = current.w;
     const previous = state.cards[word];
@@ -306,6 +385,7 @@
       tick: session.tick,
       cur: { ...current },
       done: session.done,
+      fresh: [state.fresh[0], state.fresh[1].slice()],
     };
     const next = schedule(previous, grade, day, true);
     state.cards[word] = next;
@@ -320,6 +400,8 @@
         if (replacement) session.main.push({ w: replacement, k: "n" });
       } else {
         entry[L_NEW] += 1;
+        const fresh = freshToday(day);
+        if (!fresh.includes(word)) fresh.push(word);
       }
     } else if (current.k === "r") {
       entry[L_REV] += 1;
@@ -343,6 +425,7 @@
     session.tick = snapshot.tick;
     session.cur = snapshot.cur;
     session.done = snapshot.done;
+    state.fresh = snapshot.fresh;
     session.revealed = true;
     session.undo = null;
     saveState();
@@ -389,12 +472,16 @@
       entry.forEach((value, index) => { if (value > local[index]) { local[index] = value; changed = true; } });
     }
     if (remote.settings.ts > state.settings.ts) { state.settings = remote.settings; changed = true; }
+    if (remote.fresh[0] > state.fresh[0]) { state.fresh = remote.fresh; changed = true; }
+    else if (remote.fresh[0] === state.fresh[0]) {
+      for (const word of remote.fresh[1]) if (!state.fresh[1].includes(word)) { state.fresh[1].push(word); changed = true; }
+    }
     return changed;
   }
 
   function canonical(value) {
     const sortKeys = (object) => Object.keys(object).sort().map((key) => [key, object[key]]);
-    return JSON.stringify([value.settings.newPerDay, value.settings.examDate, value.settings.autoSpeak, sortKeys(value.cards), sortKeys(value.log)]);
+    return JSON.stringify([value.settings.newPerDay, value.settings.examDate, value.settings.autoSpeak, sortKeys(value.cards), sortKeys(value.log), value.fresh[0], value.fresh[1].slice().sort()]);
   }
 
   async function cloudSync() {
@@ -559,6 +646,8 @@
     const pending = info.review + info.learning + info.quotaLeft;
     const learningCount = info.learned - info.mature;
     const percent = (count) => (info.total ? (count / info.total) * 100 : 0);
+    const todayList = todayWords();
+    const listed = todayList.fresh.length + todayList.reviewed.length;
     let action;
     if (pending) {
       action = `<button class="vocab-primary" data-act="start" type="button">${info.todayNew + info.todayReview ? "继续学习" : "开始今天的学习"} · ${pending} 词</button>`;
@@ -575,6 +664,7 @@
             <div><strong>${info.todayNew + info.todayReview}</strong><small>今天已背</small></div>
           </div>
           ${action}
+          ${listed ? `<button class="vocab-secondary vocab-list-entry" data-act="list" type="button">今日清单 · ${listed} 词，可以再过一遍</button>` : ""}
         </section>
         <section class="vocab-block">
           <h3>总进度 <small>${info.learned} / ${info.total}</small></h3>
@@ -599,7 +689,7 @@
             <li>如实评分：<b>忘了</b> = 想不起来或想错；<b>模糊</b> = 想了很久才对；<b>认识</b> = 很快想起；<b>太简单</b> = 不用想。</li>
           </ul>
         </details>
-        <p class="vocab-footnote"><span id="vocabSyncNote"></span>词库来自 <a href="https://github.com/exam-data/NETEMVocabulary" target="_blank" rel="noreferrer">exam-data/NETEMVocabulary</a>（CC BY-NC-SA 4.0），例句多取自考研真题，译文为机器翻译；例句点词释义来自 <a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noreferrer">ECDICT</a>（MIT）。</p>
+        <p class="vocab-footnote"><span id="vocabSyncNote"></span>词库来自 <a href="https://github.com/exam-data/NETEMVocabulary" target="_blank" rel="noreferrer">exam-data/NETEMVocabulary</a>（CC BY-NC-SA 4.0），例句多取自考研真题，译文为机器翻译；词性、点词释义来自 <a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noreferrer">ECDICT</a>（MIT），派生关系来自 <a href="https://wordnet.princeton.edu/" target="_blank" rel="noreferrer">WordNet</a>。</p>
       </div>`;
     renderSyncNote();
   }
@@ -666,30 +756,40 @@
   function renderStudy() {
     view = "study";
     const current = session.cur;
-    if (!current) return renderFinished();
+    if (!current) return session.cram ? renderCramDone() : renderFinished();
+    const cram = Boolean(session.cram);
     const entry = wordIndex.get(current.w);
     const card = state.cards[current.w];
     const day = today();
-    const remaining = { r: 0, n: 0 };
+    const remaining = { r: 0, n: 0, c: 0 };
     session.main.forEach((item) => { remaining[item.k] += 1; });
     if (current.k !== "l") remaining[current.k] += 1;
     const learnLeft = session.learn.length + (current.k === "l" ? 1 : 0);
-    const kind = { n: ["新词", "new"], r: ["复习", "review"], l: ["巩固", "learn"] }[current.k];
-    const grades = [[1, "忘了", "again"], [2, "模糊", "hard"], [3, "认识", "good"]];
-    if (current.k !== "l") grades.push([4, "太简单", "easy"]);
+    const kind = cram ? ["重温", "learn"] : { n: ["新词", "new"], r: ["复习", "review"], l: ["巩固", "learn"] }[current.k];
+    const grades = cram ? [[1, "没记住", "again", "稍后再现"], [3, "记住了", "good", "下一个"]] : [[1, "忘了", "again"], [2, "模糊", "hard"], [3, "认识", "good"]];
+    if (!cram && current.k !== "l") grades.push([4, "太简单", "easy"]);
+    if (session.revealed && !gloss) {
+      // 词性和派生词数据还没到：到了以后补上
+      loadGloss().then(() => {
+        if (view === "study" && session && session.cur === current && session.revealed && !panel.querySelector(".vocab-tok.active")) renderStudy();
+      }).catch(() => { /* 没有这部分数据也不影响背词 */ });
+    }
     const back = session.revealed ? `
       <div class="vocab-answer">
         <p class="vocab-meaning">${esc(entry[2])}</p>
+        ${detailHtml(entry[0])}
         ${entry[3] ? `<blockquote><p lang="en">${sentenceHtml(entry[3], entry[0])}</p><div class="vocab-gloss" hidden aria-live="polite"></div><p class="vocab-translation">${esc(entry[4])}</p><p class="vocab-source">${esc(entry[5])}${entry[6] ? ` · 考研真题出现 ${entry[6]} 次` : ""} · 点例句里的单词看释义</p></blockquote>` : ""}
       </div>` : `<p class="vocab-prompt">先在心里说出中文意思，再看答案</p>`;
     const footer = session.revealed
-      ? `<div class="vocab-grades" style="grid-template-columns:repeat(${grades.length},1fr)">${grades.map(([grade, label, tone]) => `<button class="${tone}" data-act="rate" data-value="${grade}" type="button"><b>${label}</b><small>${intervalLabel(card, current.k === "l" && grade === 4 ? 3 : grade, day)}</small></button>`).join("")}</div>`
+      ? `<div class="vocab-grades" style="grid-template-columns:repeat(${grades.length},1fr)">${grades.map(([grade, label, tone, note]) => `<button class="${tone}" data-act="rate" data-value="${grade}" type="button"><b>${label}</b><small>${note || intervalLabel(card, grade, day)}</small></button>`).join("")}</div>`
       : `<button class="vocab-primary" data-act="reveal" type="button">显示答案</button>`;
     panel.innerHTML = `
       <header class="vocab-study-bar">
         <button class="vocab-link" data-act="home" type="button">‹ 返回</button>
-        <p><span class="review">复习 ${remaining.r}</span><span class="new">新词 ${remaining.n}</span><span class="learn">巩固 ${learnLeft}</span></p>
-        <button class="vocab-link" data-act="undo" type="button" ${session.undo ? "" : "disabled"}>撤销</button>
+        ${cram
+    ? `<p><span class="learn">重温今天的词 · 剩余 ${remaining.c + session.learn.length + (current.k === "l" ? 1 : 0)}</span></p><span class="vocab-bar-spacer"></span>`
+    : `<p><span class="review">复习 ${remaining.r}</span><span class="new">新词 ${remaining.n}</span><span class="learn">巩固 ${learnLeft}</span></p>
+        <button class="vocab-link" data-act="undo" type="button" ${session.undo ? "" : "disabled"}>撤销</button>`}
       </header>
       <div class="vocab-card" ${session.revealed ? "" : 'data-act="reveal"'}>
         <span class="vocab-kind ${kind[1]}">${kind[0]}</span>
@@ -701,15 +801,65 @@
     if (!session.revealed && state.settings.autoSpeak) speak(entry[0]);
   }
 
+  function listRows(list, day) {
+    return list.map((word) => {
+      const entry = wordIndex.get(word);
+      const card = state.cards[word];
+      const status = card[ST] === 1 ? "巩固中" : `${card[DUE] - day} 天后复习`;
+      return `<li><button data-act="speak" data-value="${esc(word)}" type="button" aria-label="朗读 ${esc(word)}"><b lang="en">${esc(word)}</b><i>${posTags(word)}</i></button><span>${esc(entry[2])}</span><em class="${card[ST] === 1 ? "pending" : ""}">${status}</em></li>`;
+    }).join("");
+  }
+
+  function renderList() {
+    view = "list";
+    session = null;
+    const { day, fresh, reviewed } = todayWords();
+    const total = fresh.length + reviewed.length;
+    const section = (title, list) => (list.length ? `<section class="vocab-block vocab-list"><h3>${title} <small>${list.length} 词</small></h3><ul>${listRows(list, day)}</ul></section>` : "");
+    panel.innerHTML = `
+      <header class="vocab-study-bar">
+        <button class="vocab-link" data-act="home" type="button">‹ 返回</button>
+        <p><span>今日清单 · ${formatDay(day)}</span></p>
+        <span class="vocab-bar-spacer"></span>
+      </header>
+      <div class="vocab-body">
+        ${total ? `<section class="vocab-today">
+          <button class="vocab-primary" data-act="cram" type="button">再来一遍 · ${total} 词</button>
+          <p class="vocab-cram-note">把今天背过的词再过一遍，只加深印象，不改变之后的复习安排，可以反复来。</p>
+        </section>` : `<p class="vocab-loading">今天还没有背过单词，先去完成今天的学习吧。</p>`}
+        ${section("今天新学", fresh)}
+        ${section("今天复习", reviewed)}
+      </div>`;
+    if (!gloss) loadGloss().then(() => { if (panelOpen() && view === "list") renderList(); }).catch(() => { /* 没有词性也能看清单 */ });
+  }
+
+  function renderCramDone() {
+    view = "finished";
+    const total = session.total;
+    const missed = [...session.missed];
+    session = null;
+    panel.innerHTML = `${headerHtml()}
+      <div class="vocab-body vocab-finished">
+        <p class="vocab-finished-mark" aria-hidden="true">👍</p>
+        <h3>今天的 ${total} 词又过了一遍</h3>
+        <p>${missed.length ? `这一遍有 <b>${missed.length}</b> 个没马上想起来：<span lang="en">${missed.map(esc).join("、")}</span>` : "这一遍全部记住了。"}</p>
+        <button class="vocab-secondary" data-act="cram" type="button">再来一遍</button>
+        <button class="vocab-primary" data-act="list" type="button">返回今日清单</button>
+      </div>`;
+  }
+
   function renderFinished() {
     view = "finished";
     const info = overview();
+    const { fresh, reviewed } = todayWords();
+    const listed = fresh.length + reviewed.length;
     panel.innerHTML = `${headerHtml()}
       <div class="vocab-body vocab-finished">
         <p class="vocab-finished-mark" aria-hidden="true">🎉</p>
         <h3>今天的任务完成了</h3>
         <p>今天新学 <b>${info.todayNew}</b> 词，复习 <b>${info.todayReview}</b> 词，已连续 <b>${info.streak}</b> 天。${info.dueTomorrow ? `明天有 ${info.dueTomorrow} 词到期。` : ""}</p>
         ${info.unseen ? `<button class="vocab-secondary" data-act="extra" type="button">还有精力，再学 ${Math.min(EXTRA_BATCH, info.unseen)} 个新词</button>` : ""}
+        ${listed ? `<button class="vocab-secondary" data-act="list" type="button">今日清单 · 把今天的 ${listed} 词再过一遍</button>` : ""}
         <button class="vocab-primary" data-act="home" type="button">返回</button>
       </div>`;
     if (dirty) cloudSync();
@@ -721,6 +871,14 @@
     renderHome();
   }
 
+  // 返回上一层：重温中回到今日清单，其余回到首页
+  function leaveView() {
+    if (view === "study" && session && session.cram) return renderList();
+    session = null;
+    renderHome();
+    if (dirty) cloudSync();
+  }
+
   function onPanelClick(event) {
     const target = event.target.closest("[data-act]");
     if (!target || target.disabled) return;
@@ -729,7 +887,9 @@
     else if (act === "retry") openPanel();
     else if (act === "start") { buildSession(); renderStudy(); }
     else if (act === "extra") { logEntry(today())[L_EXTRA] += EXTRA_BATCH; saveState(); buildSession(); renderStudy(); }
-    else if (act === "home") { session = null; renderHome(); if (dirty) cloudSync(); }
+    else if (act === "home") leaveView();
+    else if (act === "list") renderList();
+    else if (act === "cram") startCram();
     else if (act === "pace" || act === "adopt") updateSettings({ newPerDay: clamp(Number(target.dataset.value) || 40, 5, 300) });
     else if (act === "speak") { event.stopPropagation(); if (target.dataset.value) speak(target.dataset.value); else if (session && session.cur) speak(session.cur.w); }
     else if (act === "gloss") showGloss(target);
@@ -746,7 +906,7 @@
   document.addEventListener("keydown", (event) => {
     if (!panelOpen() || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape") {
-      if (view === "study") { session = null; renderHome(); if (dirty) cloudSync(); } else closePanel();
+      if (view === "study" || view === "list") leaveView(); else closePanel();
       return;
     }
     if (view !== "study" || !session || !session.cur) return;
@@ -757,7 +917,7 @@
     }
     if (["1", "2", "3", "4"].includes(event.key)) { event.preventDefault(); rate(Number(event.key)); }
     else if (event.key === " " || event.key === "Enter") { event.preventDefault(); rate(3); }
-    else if (event.key.toLowerCase() === "z") undo();
+    else if (event.key.toLowerCase() === "z" && !session.cram) undo();
   });
 
   window.addEventListener("storage", (event) => {

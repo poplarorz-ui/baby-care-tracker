@@ -8,6 +8,9 @@
   const CLOUD_PATH = "vocab-progress.json";
   const WORDS_SRC = "vocab-words.js?v=20261205-01";
   const GLOSS_SRC = "vocab-gloss.js?v=20261206-01";
+  const WRITING_SRC = "vocab-writing.js?v=20261206-01";
+  const DRILL_KEY = "kaoyan-vocab-drill-v1";
+  const DRILL_BATCH = 20;
   const DAY_MS = 86400000;
   const DAY_START_HOUR = 4; // 凌晨 4 点前仍算前一天，夜里起来背不会被算成第二天
   // FSRS-4.5 默认参数，目标记住率 90%
@@ -21,6 +24,9 @@
   const S = 0, D = 1, DUE = 2, LAST = 3, REPS = 4, LAPSES = 5, TS = 6, ST = 7;
   // 每日记录下标：新学、复习、复习时忘记、当天追加的新词名额、标记为熟词
   const L_NEW = 0, L_REV = 1, L_AGAIN = 2, L_EXTRA = 3, L_KNOWN = 4;
+  // 拼写记录下标：拼对次数、拼错次数、连续拼对、最近一次的日期、修改时间
+  const P_RIGHT = 0, P_WRONG = 1, P_STREAK = 2, P_DAY = 3, P_TS = 4;
+  const SPELL_MASTERED = 2; // 连续拼对 2 次算会拼
 
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const round2 = (value) => Math.round(value * 100) / 100;
@@ -47,7 +53,7 @@
 
   function emptyState() {
     // fresh：[日期, 当天新学的词]，用于“今日清单”
-    return { v: 1, settings: { newPerDay: 40, examDate: "", autoSpeak: true, ts: 0 }, cards: {}, log: {}, fresh: [0, []] };
+    return { v: 1, settings: { newPerDay: 40, examDate: "", autoSpeak: true, writingFirst: false, ts: 0 }, cards: {}, log: {}, fresh: [0, []], spell: {} };
   }
 
   function validCard(card) {
@@ -62,6 +68,7 @@
     if (Number.isFinite(newPerDay)) state.settings.newPerDay = clamp(Math.round(newPerDay), 5, 300);
     if (dateInputToDay(settings.examDate) !== null) state.settings.examDate = settings.examDate;
     if (typeof settings.autoSpeak === "boolean") state.settings.autoSpeak = settings.autoSpeak;
+    if (typeof settings.writingFirst === "boolean") state.settings.writingFirst = settings.writingFirst;
     state.settings.ts = Number(settings.ts) || 0;
     if (Array.isArray(raw.fresh) && Number.isFinite(raw.fresh[0]) && Array.isArray(raw.fresh[1])) {
       state.fresh = [raw.fresh[0], [...new Set(raw.fresh[1].filter((word) => typeof word === "string"))]];
@@ -73,6 +80,11 @@
       for (const [day, entry] of Object.entries(raw.log)) {
         if (!/^\d+$/.test(day) || !Array.isArray(entry)) continue;
         state.log[day] = [0, 1, 2, 3, 4].map((index) => Math.max(0, Number(entry[index]) || 0));
+      }
+    }
+    if (raw.spell && typeof raw.spell === "object") {
+      for (const [word, item] of Object.entries(raw.spell)) {
+        if (Array.isArray(item) && item.length >= 5 && item.every((value) => typeof value === "number" && Number.isFinite(value))) state.spell[word] = item.slice(0, 5);
       }
     }
     return state;
@@ -178,11 +190,49 @@
     return wordsPromise;
   }
 
+  let writing = null; // 分组 -> 词
+  let writingExtra = {}; // 大纲外的写作词 -> [音标, 释义]
+  let writingAll = []; // 全部写作词，按分组顺序
+  let writingFirstOrder = []; // 写作词中的大纲词，按词表顺序
+  let writingPromise = null;
+
+  function loadWriting() {
+    if (writing) return Promise.resolve();
+    if (writingPromise) return writingPromise;
+    writingPromise = new Promise((resolve, reject) => {
+      const adopt = () => {
+        writing = window.KAOYAN_WRITING;
+        writingExtra = window.KAOYAN_WRITING_EXTRA || {};
+        writingAll = [...new Set(Object.values(writing).flat())];
+        const inSyllabus = new Set(writingAll);
+        writingFirstOrder = words ? words.filter((entry) => inSyllabus.has(entry[0])) : [];
+        resolve();
+      };
+      if (window.KAOYAN_WRITING) return adopt();
+      const script = document.createElement("script");
+      script.src = WRITING_SRC;
+      script.onload = () => (window.KAOYAN_WRITING ? adopt() : reject(new Error("writing-missing")));
+      script.onerror = () => { script.remove(); reject(new Error("writing-load-failed")); };
+      document.head.appendChild(script);
+    }).catch((error) => { writingPromise = null; throw error; });
+    return writingPromise;
+  }
+
+  // 大纲词直接取词库；大纲外的写作词只有音标和释义
+  function entryOf(word) {
+    const entry = wordIndex.get(word);
+    if (entry) return entry;
+    const extra = writingExtra[word];
+    return extra ? [word, extra[0], extra[1], "", "", "", 0] : null;
+  }
+
   function nextNewWords(count, exclude) {
     const result = [];
     if (count <= 0) return result;
-    for (const entry of words) {
-      if (state.cards[entry[0]] || (exclude && exclude.has(entry[0]))) continue;
+    // 打开“新词优先学写作翻译词”时，先排写作词里的大纲词
+    const order = state.settings.writingFirst && writingFirstOrder.length ? writingFirstOrder.concat(words) : words;
+    for (const entry of order) {
+      if (state.cards[entry[0]] || (exclude && exclude.has(entry[0])) || result.includes(entry[0])) continue;
       result.push(entry[0]);
       if (result.length >= count) break;
     }
@@ -321,6 +371,9 @@
 
   function advance() {
     session.revealed = false;
+    session.typed = "";
+    session.hint = 0;
+    session.result = null;
     session.learn.sort((a, b) => a.at - b.at);
     if (session.learn.length && session.learn[0].at <= session.tick) session.cur = { w: session.learn.shift().w, k: "l" };
     else if (session.main.length) session.cur = session.main.shift();
@@ -347,18 +400,92 @@
     return { day, fresh, reviewed };
   }
 
-  // 重温：把今天的词再过一遍，只加深印象，不改动复习安排，可以反复来
-  function startCram() {
-    const { fresh, reviewed } = todayWords();
-    const pool = [...fresh, ...reviewed];
-    for (let index = pool.length - 1; index > 0; index -= 1) {
-      const swap = Math.floor(Math.random() * (index + 1));
-      [pool[index], pool[swap]] = [pool[swap], pool[index]];
+  const isKnownSkip = (card) => card[REPS] === 1 && card[S] === KNOWN_STABILITY && card[ST] === 0;
+
+  /* ---------- 随时练：不改动复习安排，可以一直反复练 ---------- */
+
+  const DRILL_SOURCES = { today: "今天的词", week: "近 7 天", all: "全部已学", hard: "易错词", writing: "写作翻译" };
+  const DRILL_MODES = { recall: "看词想义", spell: "看义拼写" };
+
+  function loadDrillPick() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(DRILL_KEY)) || {};
+      return { src: DRILL_SOURCES[raw.src] ? raw.src : "today", mode: DRILL_MODES[raw.mode] ? raw.mode : "recall", cat: typeof raw.cat === "string" ? raw.cat : "" };
+    } catch {
+      return { src: "today", mode: "recall", cat: "" };
     }
-    if (!pool.length) return renderList();
-    session = { cram: true, total: pool.length, main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0, missed: new Set() };
+  }
+  let drillPick = loadDrillPick();
+  let lastDrill = null;
+  const drillCount = new Map(); // 本次打开页面以来每个词被练过几次，用来轮换
+
+  function setDrillPick(patch) {
+    drillPick = { ...drillPick, ...patch };
+    try { localStorage.setItem(DRILL_KEY, JSON.stringify(drillPick)); } catch { /* 忽略 */ }
+    renderHome();
+  }
+
+  function spellHard(word) {
+    const item = state.spell[word];
+    return Boolean(item && item[P_WRONG] > 0 && item[P_STREAK] < SPELL_MASTERED);
+  }
+
+  function drillPool(src, cat) {
+    const day = today();
+    if (src === "today") {
+      const { fresh, reviewed } = todayWords();
+      return [...fresh, ...reviewed];
+    }
+    if (src === "writing") {
+      if (!writing) return [];
+      return (cat && writing[cat] ? writing[cat] : writingAll).filter((word) => entryOf(word));
+    }
+    const pool = [];
+    for (const [word, card] of Object.entries(state.cards)) {
+      if (!wordIndex.has(word) || isKnownSkip(card)) continue;
+      if (src === "week" && card[LAST] < day - 6) continue;
+      if (src === "hard" && !(card[LAPSES] > 0 || card[ST] === 1 || card[D] >= 7 || spellHard(word))) continue;
+      pool.push(word);
+    }
+    if (src === "hard") for (const word of Object.keys(state.spell)) if (spellHard(word) && !pool.includes(word) && entryOf(word)) pool.push(word);
+    return pool;
+  }
+
+  // 越该练的越靠前：本次练得少的、拼写不熟的、快忘的
+  function drillScore(word, mode, day) {
+    if (mode === "spell") {
+      const item = state.spell[word];
+      if (!item) return 1;
+      return item[P_STREAK] >= SPELL_MASTERED ? 3 + item[P_STREAK] : 2 - item[P_WRONG] / (item[P_RIGHT] + item[P_WRONG] + 1);
+    }
+    const card = state.cards[word];
+    if (!card) return 0.5;
+    return Math.pow(1 + (19 / 81) * (Math.max(0, day - card[LAST]) / card[S]), -0.5);
+  }
+
+  function shuffle(list) {
+    for (let index = list.length - 1; index > 0; index -= 1) {
+      const swap = Math.floor(Math.random() * (index + 1));
+      [list[index], list[swap]] = [list[swap], list[index]];
+    }
+    return list;
+  }
+
+  function startDrill(src = drillPick.src, mode = drillPick.mode, cat = drillPick.cat) {
+    const day = today();
+    let pool = drillPool(src, cat);
+    if (!pool.length) return src === "today" ? renderList() : renderHome();
+    if (src !== "today") {
+      const keyed = pool.map((word) => [word, drillCount.get(word) || 0, drillScore(word, mode, day), Math.random()]);
+      keyed.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
+      pool = keyed.slice(0, DRILL_BATCH).map((item) => item[0]);
+    }
+    shuffle(pool);
+    pool.forEach((word) => drillCount.set(word, (drillCount.get(word) || 0) + 1));
+    session = { cram: true, src, mode, cat, total: pool.length, main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0, missed: new Set(), right: 0 };
     advance();
     renderStudy();
+    if (mode === "spell" && !gloss) loadGloss().catch(() => { /* 只影响英美拼写互认 */ });
   }
 
   function rate(grade) {
@@ -367,6 +494,7 @@
     if (session.cram) {
       session.tick += 1;
       if (grade <= 2) { session.missed.add(current.w); session.learn.push({ w: current.w, at: session.tick + 4 }); }
+      else if (!session.missed.has(current.w)) session.right += 1;
       else session.done += 1;
       advance();
       return renderStudy();
@@ -432,6 +560,81 @@
     renderStudy();
   }
 
+  /* ---------- 拼写 ---------- */
+
+  // 英式、美式拼写互认：只有词典里确实有这个拼法才算
+  function spellingVariants(word) {
+    const forms = new Set();
+    const swaps = [[/isation$/, "ization"], [/ization$/, "isation"], [/ise$/, "ize"], [/ize$/, "ise"], [/yse$/, "yze"], [/yze$/, "yse"], [/our$/, "or"], [/or$/, "our"], [/tre$/, "ter"], [/ter$/, "tre"], [/fil$/, "fill"], [/fill$/, "fil"], [/ogue$/, "og"]];
+    for (const [pattern, replacement] of swaps) if (pattern.test(word)) forms.add(word.replace(pattern, replacement));
+    forms.delete(word);
+    return [...forms].filter((form) => gloss && gloss[form]);
+  }
+
+  const normalizeTyped = (value) => value.trim().replace(/[’‘]/g, "'").replace(/\s+/g, " ").toLowerCase();
+
+  function spellingMatches(typed, word) {
+    const answer = word.toLowerCase();
+    return typed === answer || spellingVariants(answer).includes(typed);
+  }
+
+  // previous：这次作答之前的记录（改判时从它重新算）；hinted：看了提示才拼对，不算连续拼对
+  function recordSpelling(word, right, previous, hinted) {
+    const day = today();
+    const item = previous ? previous.slice() : [0, 0, 0, 0, 0];
+    if (right) { item[P_RIGHT] += 1; if (!hinted) item[P_STREAK] += 1; } else { item[P_WRONG] += 1; item[P_STREAK] = 0; }
+    item[P_DAY] = day;
+    item[P_TS] = Math.floor(Date.now() / 1000);
+    state.spell[word] = item;
+    saveState();
+  }
+
+  function checkSpelling() {
+    const current = session && session.cur;
+    if (!current || session.revealed) return;
+    const typed = normalizeTyped(session.typed || "");
+    if (!typed) return;
+    const word = current.w;
+    const right = spellingMatches(typed, word);
+    const first = !session.missed.has(word) && current.k !== "l";
+    const previous = state.spell[word] ? state.spell[word].slice() : null;
+    session.revealed = true;
+    session.result = { right, typed, previous, counted: first };
+    // 同一组里重拼的不再计数
+    if (first) recordSpelling(word, right, previous, session.hint > 0);
+    if (right) speak(entryOf(word)[0]);
+    renderStudy();
+  }
+
+  // 其实拼对了（比如另一种合理拼法）：改判为拼对
+  function acceptSpelling() {
+    const result = session && session.result;
+    if (!result || result.right) return;
+    result.right = true;
+    if (result.counted) recordSpelling(session.cur.w, true, result.previous, session.hint > 0);
+    renderStudy();
+  }
+
+  function nextSpelling() {
+    if (!session || !session.revealed || !session.result) return;
+    rate(session.result.right && !session.hint ? 3 : 1);
+  }
+
+  // 正确拼写，标出拼错的那一段
+  function spellingDiff(typed, answer) {
+    const lower = answer.toLowerCase();
+    let start = 0;
+    while (start < typed.length && start < lower.length && typed[start] === lower[start]) start += 1;
+    let end = 0;
+    while (end < typed.length - start && end < lower.length - start && typed[typed.length - 1 - end] === lower[lower.length - 1 - end]) end += 1;
+    const mark = (text, from, to) => `${esc(text.slice(0, from))}<mark>${esc(text.slice(from, to)) || "&nbsp;"}</mark>${esc(text.slice(to))}`;
+    return { answer: mark(answer, start, answer.length - end), typed: mark(typed, start, typed.length - end) };
+  }
+
+  function hintPattern(word, shown) {
+    return [...word].map((char, index) => (index < shown || !/[a-z]/i.test(char) ? char : "_")).join(" ");
+  }
+
   /* ---------- 发音 ---------- */
 
   function speak(text) {
@@ -471,6 +674,10 @@
       if (!local) { state.log[day] = entry; changed = true; continue; }
       entry.forEach((value, index) => { if (value > local[index]) { local[index] = value; changed = true; } });
     }
+    for (const [word, item] of Object.entries(remote.spell)) {
+      const local = state.spell[word];
+      if (!local || item[P_TS] > local[P_TS]) { state.spell[word] = item; changed = true; }
+    }
     if (remote.settings.ts > state.settings.ts) { state.settings = remote.settings; changed = true; }
     if (remote.fresh[0] > state.fresh[0]) { state.fresh = remote.fresh; changed = true; }
     else if (remote.fresh[0] === state.fresh[0]) {
@@ -481,7 +688,7 @@
 
   function canonical(value) {
     const sortKeys = (object) => Object.keys(object).sort().map((key) => [key, object[key]]);
-    return JSON.stringify([value.settings.newPerDay, value.settings.examDate, value.settings.autoSpeak, sortKeys(value.cards), sortKeys(value.log), value.fresh[0], value.fresh[1].slice().sort()]);
+    return JSON.stringify([value.settings.newPerDay, value.settings.examDate, value.settings.autoSpeak, value.settings.writingFirst, sortKeys(value.cards), sortKeys(value.log), value.fresh[0], value.fresh[1].slice().sort(), sortKeys(value.spell)]);
   }
 
   async function cloudSync() {
@@ -509,7 +716,7 @@
           if (panelOpen() && view === "home") renderHome();
         }
         if (remote && canonical(remote) === canonical(state)) { completed = true; break; }
-        if (!Object.keys(state.cards).length && !remote) { completed = true; break; }
+        if (!Object.keys(state.cards).length && !Object.keys(state.spell).length && !remote) { completed = true; break; }
         const body = {
           message: "Sync vocabulary progress",
           content: bytesToBase64(new TextEncoder().encode(JSON.stringify({ app: "考研背单词", syncedAt: new Date().toISOString(), ...state }))),
@@ -564,6 +771,8 @@
     backdrop.addEventListener("click", (event) => { if (event.target === backdrop) closePanel(); });
     panel.addEventListener("click", onPanelClick);
     panel.addEventListener("change", onPanelChange);
+    panel.addEventListener("input", onPanelInput);
+    panel.addEventListener("submit", onPanelSubmit);
   }
 
   function openPanel() {
@@ -572,7 +781,7 @@
     document.body.style.overflow = "hidden";
     view = "home";
     panel.innerHTML = `${headerHtml()}<p class="vocab-loading">正在载入词库…</p>`;
-    loadWords().then(() => {
+    loadWords().then(() => loadWriting().catch(() => { /* 没有写作词表也能正常背 */ })).then(() => {
       if (!panelOpen() || view !== "home") return;
       renderHome();
       cloudSync();
@@ -637,10 +846,35 @@
       <label class="vocab-field"><span>考试日期</span><input id="vocabExamDate" type="date" value="${esc(examDate)}" /></label>
       <p class="vocab-plan-note">${lines.join("<br>")} ${adopt}</p>
       <label class="vocab-toggle"><input id="vocabAutoSpeak" type="checkbox" ${state.settings.autoSpeak ? "checked" : ""} /><span>出现单词时自动朗读</span></label>
+      ${writing ? `<label class="vocab-toggle"><input id="vocabWritingFirst" type="checkbox" ${state.settings.writingFirst ? "checked" : ""} /><span>新词优先学写作翻译高频词（${writingFirstOrder.length} 个大纲词）</span></label>` : ""}
+    </section>`;
+  }
+
+  function drillHtml() {
+    const sources = Object.entries(DRILL_SOURCES).filter(([key]) => key !== "writing" || writing);
+    const counts = Object.fromEntries(sources.map(([key]) => [key, drillPool(key, key === "writing" ? drillPick.cat : "").length]));
+    const pick = drillPick;
+    const size = pick.src === "today" ? counts.today : Math.min(DRILL_BATCH, counts[pick.src] || 0);
+    const chip = (act, value, label, active) => `<button class="${active ? "active" : ""}" data-act="${act}" data-value="${esc(value)}" type="button">${label}</button>`;
+    let extra = "";
+    if (pick.src === "writing" && writing) {
+      const spelled = writingAll.filter((word) => state.spell[word] && state.spell[word][P_STREAK] >= SPELL_MASTERED).length;
+      extra = `<div class="vocab-cats">${chip("drill-cat", "", "全部", !pick.cat)}${Object.keys(writing).map((cat) => chip("drill-cat", cat, cat, pick.cat === cat)).join("")}</div>
+        <p class="vocab-drill-note">作文、翻译里最常用来表达观点、因果和社会话题的词，共 ${writingAll.length} 个，会拼 ${spelled} 个。写作要能拼出来，建议多用“看义拼写”。</p>`;
+    }
+    const empty = { today: "今天还没有背过单词", week: "近 7 天没有背过的词", all: "还没有学过的词", hard: "暂时没有易错词：复习时忘过、拼写拼错过的词会出现在这里", writing: "写作词表载入失败" }[pick.src];
+    return `<section class="vocab-block vocab-drill">
+      <h3>随时练 <small>不影响复习安排，可以一直练</small></h3>
+      <div class="vocab-field"><span>练哪些</span><div class="vocab-chips vocab-chips-wrap">${sources.map(([key, label]) => chip("drill-src", key, `${label}<small>${counts[key]}</small>`, pick.src === key)).join("")}</div></div>
+      ${extra}
+      <div class="vocab-field"><span>怎么练</span><div class="vocab-chips">${Object.entries(DRILL_MODES).map(([key, label]) => chip("drill-mode", key, label, pick.mode === key)).join("")}</div></div>
+      ${size ? `<button class="vocab-secondary" data-act="drill" type="button">开始${DRILL_MODES[pick.mode]} · ${size} 词${pick.src === "today" ? "" : "一组，练完可以接着练"}</button>` : `<p class="vocab-drill-note">${empty}</p>`}
     </section>`;
   }
 
   function renderHome() {
+    const oldBody = view === "home" && panel.querySelector(".vocab-body");
+    const scroll = oldBody ? oldBody.scrollTop : 0;
     view = "home";
     const info = overview();
     const pending = info.review + info.learning + info.quotaLeft;
@@ -678,6 +912,7 @@
             <div><strong>${info.dueTomorrow}</strong><small>明天到期</small></div>
           </div>
         </section>
+        ${drillHtml()}
         ${planHtml(info)}
         <details class="vocab-method">
           <summary>这套背法是怎么安排的</summary>
@@ -686,11 +921,14 @@
             <li><b>快忘的时候才复习。</b>按记忆曲线给每个词单独排下次复习时间：记得越稳间隔越长（1 天 → 几天 → 几周 → 几个月），忘了就缩短并在当天再出现，直到想起来为止。</li>
             <li><b>先背最值的词。</b>词表按“真题词频 × 难度 × 学术词”排序，高频又容易丢分的词排在前面；早就认识的词点“太简单”直接跳过，不占每日名额。</li>
             <li><b>每天先把复习清零，</b>再学新词。复习堆积比少学几个新词损失大得多；实在忙的那天只做复习也可以。</li>
+            <li><b>随时练</b>可以一直反复练今天的词、近 7 天的词、全部已学、易错词或写作翻译高频词，每组 20 个，优先出本次练得少、快忘、拼错过的词；它只加深印象，不改变上面的复习安排。</li>
+            <li><b>看义拼写</b>看中文和例句拼出单词，作文和翻译要用的词光认识不够。拼错的词这一组里会再出现，也会进入“易错词”；英式、美式拼法都算对。</li>
             <li>如实评分：<b>忘了</b> = 想不起来或想错；<b>模糊</b> = 想了很久才对；<b>认识</b> = 很快想起；<b>太简单</b> = 不用想。</li>
           </ul>
         </details>
-        <p class="vocab-footnote"><span id="vocabSyncNote"></span>词库来自 <a href="https://github.com/exam-data/NETEMVocabulary" target="_blank" rel="noreferrer">exam-data/NETEMVocabulary</a>（CC BY-NC-SA 4.0），例句多取自考研真题，译文为机器翻译；词性、点词释义来自 <a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noreferrer">ECDICT</a>（MIT），派生关系来自 <a href="https://wordnet.princeton.edu/" target="_blank" rel="noreferrer">WordNet</a>。</p>
+        <p class="vocab-footnote"><span id="vocabSyncNote"></span>词库来自 <a href="https://github.com/exam-data/NETEMVocabulary" target="_blank" rel="noreferrer">exam-data/NETEMVocabulary</a>（CC BY-NC-SA 4.0），例句多取自考研真题，译文为机器翻译；词性、点词释义来自 <a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noreferrer">ECDICT</a>（MIT），写作翻译词表为手工整理，派生关系来自 <a href="https://wordnet.princeton.edu/" target="_blank" rel="noreferrer">WordNet</a>。</p>
       </div>`;
+    if (scroll) panel.querySelector(".vocab-body").scrollTop = scroll;
     renderSyncNote();
   }
 
@@ -758,7 +996,8 @@
     const current = session.cur;
     if (!current) return session.cram ? renderCramDone() : renderFinished();
     const cram = Boolean(session.cram);
-    const entry = wordIndex.get(current.w);
+    if (cram && session.mode === "spell") return renderSpell();
+    const entry = entryOf(current.w);
     const card = state.cards[current.w];
     const day = today();
     const remaining = { r: 0, n: 0, c: 0 };
@@ -787,7 +1026,7 @@
       <header class="vocab-study-bar">
         <button class="vocab-link" data-act="home" type="button">‹ 返回</button>
         ${cram
-    ? `<p><span class="learn">重温今天的词 · 剩余 ${remaining.c + session.learn.length + (current.k === "l" ? 1 : 0)}</span></p><span class="vocab-bar-spacer"></span>`
+    ? `<p><span class="learn">${drillTitle()} · 剩余 ${remaining.c + session.learn.length + (current.k === "l" ? 1 : 0)}</span></p><span class="vocab-bar-spacer"></span>`
     : `<p><span class="review">复习 ${remaining.r}</span><span class="new">新词 ${remaining.n}</span><span class="learn">巩固 ${learnLeft}</span></p>
         <button class="vocab-link" data-act="undo" type="button" ${session.undo ? "" : "disabled"}>撤销</button>`}
       </header>
@@ -801,9 +1040,64 @@
     if (!session.revealed && state.settings.autoSpeak) speak(entry[0]);
   }
 
+  function drillTitle() {
+    const source = session.src === "writing" && session.cat ? session.cat : DRILL_SOURCES[session.src];
+    return `${source} · ${session.mode === "spell" ? "拼写" : "重温"}`;
+  }
+
+  function renderSpell() {
+    const current = session.cur;
+    const entry = entryOf(current.w);
+    const word = entry[0];
+    const result = session.result;
+    const left = session.main.length + session.learn.length + 1;
+    // 大纲外的写作词释义里已带词性
+    const tags = gloss && !/^[a-z]+\./.test(entry[2]) ? posTags(word) : "";
+    const letters = [...word].filter((char) => /[a-z]/i.test(char)).length;
+    const blanked = entry[3] ? sentenceHtml(entry[3], word).replace(/<span class="vocab-tok target"[^>]*>[^<]*<\/span>/g, '<span class="vocab-blank">＿＿＿</span>') : "";
+    let body;
+    if (!result) {
+      body = `<p class="vocab-spell-meaning">${esc(entry[2])}${tags ? ` <i>${tags}</i>` : ""}</p>
+        ${blanked ? `<blockquote class="vocab-spell-example"><p lang="en">${blanked}</p><p class="vocab-translation">${esc(entry[4])}</p></blockquote>` : ""}
+        <p class="vocab-spell-hint" lang="en">${esc(hintPattern(word, session.hint))}<small>${letters} 个字母</small></p>
+        <form class="vocab-spell-form" data-act="spell-form"><input id="vocabSpellInput" type="text" lang="en" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="拼出这个单词" value="${esc(session.typed || "")}" /></form>
+        <div class="vocab-spell-tools"><button class="vocab-link" data-act="speak" type="button">🔊 听发音</button><button class="vocab-link" data-act="hint" type="button" ${session.hint >= word.length - 1 ? "disabled" : ""}>提示一个字母</button></div>`;
+    } else {
+      const diff = result.right ? null : spellingDiff(result.typed, word);
+      body = `<p class="vocab-spell-result ${result.right ? "right" : "wrong"}">${result.right ? (session.hint ? "✓ 拼对了（用了提示）" : "✓ 拼对了") : "✗ 拼错了"}</p>
+        <h3 class="vocab-word" lang="en">${diff ? diff.answer : esc(word)}</h3>
+        ${diff ? `<p class="vocab-spell-typed">你拼的：<s lang="en">${diff.typed}</s></p>` : ""}
+        <button class="vocab-speak" data-act="speak" type="button" aria-label="朗读单词"><span lang="en">${esc(entry[1])}</span> 🔊</button>
+        <div class="vocab-answer">
+          <p class="vocab-meaning">${esc(entry[2])}</p>
+          ${detailHtml(word)}
+          ${entry[3] ? `<blockquote><p lang="en">${sentenceHtml(entry[3], word)}</p><div class="vocab-gloss" hidden aria-live="polite"></div><p class="vocab-translation">${esc(entry[4])}</p></blockquote>` : ""}
+        </div>`;
+    }
+    const footer = !result
+      ? `<button class="vocab-primary" data-act="check" type="button">检查</button>`
+      : `<div class="vocab-grades" style="grid-template-columns:repeat(${result.right ? 1 : 2},1fr)">${result.right ? "" : `<button class="hard" data-act="accept" type="button"><b>算我对</b><small>另一种正确拼法</small></button>`}<button class="${result.right ? "good" : "again"}" data-act="next" type="button"><b>下一个</b><small>${result.right && !session.hint ? "回车继续" : "稍后再拼一次"}</small></button></div>`;
+    panel.innerHTML = `
+      <header class="vocab-study-bar">
+        <button class="vocab-link" data-act="home" type="button">‹ 返回</button>
+        <p><span class="learn">${drillTitle()} · 剩余 ${left}</span></p>
+        <span class="vocab-bar-spacer"></span>
+      </header>
+      <div class="vocab-card vocab-spell">
+        <span class="vocab-kind learn">拼写</span>
+        ${body}
+      </div>
+      <div class="vocab-study-footer">${footer}</div>`;
+    const input = panel.querySelector("#vocabSpellInput");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
   function listRows(list, day) {
     return list.map((word) => {
-      const entry = wordIndex.get(word);
+      const entry = entryOf(word);
       const card = state.cards[word];
       const status = card[ST] === 1 ? "巩固中" : `${card[DUE] - day} 天后复习`;
       return `<li><button data-act="speak" data-value="${esc(word)}" type="button" aria-label="朗读 ${esc(word)}"><b lang="en">${esc(word)}</b><i>${posTags(word)}</i></button><span>${esc(entry[2])}</span><em class="${card[ST] === 1 ? "pending" : ""}">${status}</em></li>`;
@@ -824,7 +1118,10 @@
       </header>
       <div class="vocab-body">
         ${total ? `<section class="vocab-today">
-          <button class="vocab-primary" data-act="cram" type="button">再来一遍 · ${total} 词</button>
+          <div class="vocab-cram-actions">
+            <button class="vocab-primary" data-act="cram" type="button">再来一遍 · ${total} 词</button>
+            <button class="vocab-secondary" data-act="cram-spell" type="button">拼写一遍</button>
+          </div>
           <p class="vocab-cram-note">把今天背过的词再过一遍，只加深印象，不改变之后的复习安排，可以反复来。</p>
         </section>` : `<p class="vocab-loading">今天还没有背过单词，先去完成今天的学习吧。</p>`}
         ${section("今天新学", fresh)}
@@ -835,17 +1132,21 @@
 
   function renderCramDone() {
     view = "finished";
-    const total = session.total;
-    const missed = [...session.missed];
+    const { total, missed: missedSet, right, src, mode, cat } = session;
+    const missed = [...missedSet];
+    const spell = mode === "spell";
     session = null;
+    const more = src === "today" ? total : Math.min(DRILL_BATCH, drillPool(src, cat).length);
     panel.innerHTML = `${headerHtml()}
       <div class="vocab-body vocab-finished">
         <p class="vocab-finished-mark" aria-hidden="true">👍</p>
-        <h3>今天的 ${total} 词又过了一遍</h3>
-        <p>${missed.length ? `这一遍有 <b>${missed.length}</b> 个没马上想起来：<span lang="en">${missed.map(esc).join("、")}</span>` : "这一遍全部记住了。"}</p>
-        <button class="vocab-secondary" data-act="cram" type="button">再来一遍</button>
-        <button class="vocab-primary" data-act="list" type="button">返回今日清单</button>
+        <h3>${src === "today" ? `今天的 ${total} 词又${spell ? "拼" : "过"}了一遍` : `这一组 ${total} 词${spell ? "拼" : "练"}完了`}</h3>
+        <p>${spell ? `一次拼对 <b>${right}</b> 个。` : ""}${missed.length ? `${spell ? "拼错或用了提示" : "没马上想起来"}的 <b>${missed.length}</b> 个：<span lang="en">${missed.map(esc).join("、")}</span>` : spell ? "全部一次拼对。" : "这一遍全部记住了。"}</p>
+        ${more ? `<button class="vocab-secondary" data-act="drill-again" type="button">${src === "today" ? "再来一遍" : `接着练下一组 · ${more} 词`}</button>` : ""}
+        <button class="vocab-primary" data-act="${src === "today" ? "list" : "home"}" type="button">${src === "today" ? "返回今日清单" : "返回"}</button>
       </div>`;
+    lastDrill = { src, mode, cat };
+    if (dirty) cloudSync();
   }
 
   function renderFinished() {
@@ -873,7 +1174,7 @@
 
   // 返回上一层：重温中回到今日清单，其余回到首页
   function leaveView() {
-    if (view === "study" && session && session.cram) return renderList();
+    if (view === "study" && session && session.cram && session.src === "today") return renderList();
     session = null;
     renderHome();
     if (dirty) cloudSync();
@@ -889,7 +1190,17 @@
     else if (act === "extra") { logEntry(today())[L_EXTRA] += EXTRA_BATCH; saveState(); buildSession(); renderStudy(); }
     else if (act === "home") leaveView();
     else if (act === "list") renderList();
-    else if (act === "cram") startCram();
+    else if (act === "cram") startDrill("today", "recall", "");
+    else if (act === "cram-spell") startDrill("today", "spell", "");
+    else if (act === "drill") startDrill();
+    else if (act === "drill-again") { if (lastDrill) startDrill(lastDrill.src, lastDrill.mode, lastDrill.cat); else renderHome(); }
+    else if (act === "drill-src") setDrillPick({ src: target.dataset.value });
+    else if (act === "drill-mode") setDrillPick({ mode: target.dataset.value });
+    else if (act === "drill-cat") setDrillPick({ cat: target.dataset.value });
+    else if (act === "check") checkSpelling();
+    else if (act === "accept") acceptSpelling();
+    else if (act === "next") nextSpelling();
+    else if (act === "hint") { if (session && session.cur && !session.revealed) { session.hint += 1; renderStudy(); } }
     else if (act === "pace" || act === "adopt") updateSettings({ newPerDay: clamp(Number(target.dataset.value) || 40, 5, 300) });
     else if (act === "speak") { event.stopPropagation(); if (target.dataset.value) speak(target.dataset.value); else if (session && session.cur) speak(session.cur.w); }
     else if (act === "gloss") showGloss(target);
@@ -901,6 +1212,16 @@
   function onPanelChange(event) {
     if (event.target.id === "vocabExamDate") updateSettings({ examDate: dateInputToDay(event.target.value) === null ? "" : event.target.value });
     else if (event.target.id === "vocabAutoSpeak") updateSettings({ autoSpeak: event.target.checked });
+    else if (event.target.id === "vocabWritingFirst") updateSettings({ writingFirst: event.target.checked });
+  }
+
+  function onPanelInput(event) {
+    if (event.target.id === "vocabSpellInput" && session) session.typed = event.target.value;
+  }
+
+  function onPanelSubmit(event) {
+    event.preventDefault();
+    if (event.target.dataset.act === "spell-form") checkSpelling();
   }
 
   document.addEventListener("keydown", (event) => {
@@ -910,6 +1231,11 @@
       return;
     }
     if (view !== "study" || !session || !session.cur) return;
+    if (session.cram && session.mode === "spell") {
+      // 输入框里的回车由表单提交处理；检查之后回车进入下一个
+      if (session.revealed && event.key === "Enter" && !event.isComposing) { event.preventDefault(); nextSpelling(); }
+      return;
+    }
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
     if (!session.revealed) {
       if (event.key === " " || event.key === "Enter") { event.preventDefault(); session.revealed = true; renderStudy(); }

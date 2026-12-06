@@ -151,3 +151,38 @@
 .vocab-list li span { grid-column: 1; color: #6f635e; font-size: 13px; }
 .vocab-list li em { grid-row: 1; grid-column: 2; color: #a2958f; font-size: 11px; font-style: normal; white-space: nowrap; }
 .vocab-list li em.pending { color: #c2793a; }
+
+/* 随时练 */
+.vocab-drill .vocab-field { align-items: flex-start; }
+.vocab-drill .vocab-field > span { padding-top: 9px; }
+.vocab-chips-wrap button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 9px; }
+.vocab-chips button small { color: inherit; font-size: 11px; opacity: .65; }
+.vocab-cats { display: flex; flex-wrap: wrap; gap: 5px; margin: -2px 0 10px 74px; }
+.vocab-cats button { min-height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 15px; color: #9a7f75; background: #fff; font-size: 12px; }
+.vocab-cats button.active { border-color: #f1b2a6; color: #c96251; background: #fff0ec; font-weight: 700; }
+.vocab-drill-note { margin: 0 0 12px; color: #7d716c; font-size: 12px; line-height: 1.6; }
+.vocab-drill-note:last-child { margin-bottom: 0; }
+.vocab-drill .vocab-secondary { margin-top: 2px; }
+.vocab-cram-actions { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
+.vocab-cram-actions .vocab-secondary { min-height: 50px; }
+
+/* 拼写 */
+.vocab-spell-meaning { margin: 26px 0 6px; font-size: 20px; font-weight: 700; line-height: 1.5; }
+.vocab-spell-meaning i { color: #a2958f; font-size: 13px; font-style: normal; font-weight: 400; }
+.vocab-spell-example { width: 100%; margin: 10px 0 4px; padding: 10px 14px; border-radius: 14px; background: #fbf7f4; text-align: left; }
+.vocab-spell-example p { margin: 0; font-size: 14px; line-height: 1.6; }
+.vocab-spell-example .vocab-translation { margin-top: 4px; }
+.vocab-blank { color: #c96251; font-weight: 700; }
+.vocab-spell-hint { margin: 16px 0 10px; color: #6f635e; font-family: Georgia, "Times New Roman", serif; font-size: 20px; letter-spacing: .06em; overflow-wrap: anywhere; }
+.vocab-spell-hint small { display: block; margin-top: 2px; color: #a2958f; font-family: inherit; font-size: 12px; letter-spacing: 0; }
+.vocab-spell-form { width: 100%; }
+.vocab-spell-form input { width: 100%; height: 52px; padding: 0 14px; border: 2px solid #f1d2c8; border-radius: 14px; background: #fff; font-family: Georgia, "Times New Roman", serif; font-size: 22px; text-align: center; }
+.vocab-spell-form input:focus { border-color: #ef786b; outline: none; }
+.vocab-spell-tools { display: flex; gap: 18px; justify-content: center; margin-top: 8px; }
+.vocab-spell-result { margin: 22px 0 0; font-size: 15px; font-weight: 800; }
+.vocab-spell-result.right { color: #33795a; }
+.vocab-spell-result.wrong { color: #c2513f; }
+.vocab-spell .vocab-word { margin-top: 10px; }
+.vocab-spell mark { border-radius: 4px; color: #c2513f; background: #ffe1da; }
+.vocab-spell-typed { margin: 0 0 10px; color: #7d716c; font-size: 13px; }
+.vocab-spell-typed s { font-family: Georgia, "Times New Roman", serif; font-size: 16px; }

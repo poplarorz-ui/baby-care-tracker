@@ -186,3 +186,11 @@
 .vocab-spell mark { border-radius: 4px; color: #c2513f; background: #ffe1da; }
 .vocab-spell-typed { margin: 0 0 10px; color: #7d716c; font-size: 13px; }
 .vocab-spell-typed s { font-family: Georgia, "Times New Roman", serif; font-size: 16px; }
+
+/* 只练没想起来的词 */
+.vocab-finished .vocab-cram-actions { width: 100%; }
+.vocab-finished-back { align-self: center; }
+.vocab-missed { margin: 0 0 14px; padding: 12px; border-radius: 14px; background: #fff5f2; }
+.vocab-today .vocab-missed { margin: 12px 0 0; background: rgba(255,255,255,.7); }
+.vocab-missed p { margin: 0 0 10px; color: #6f635e; font-size: 12px; line-height: 1.6; }
+.vocab-cram-actions.compact .vocab-primary, .vocab-cram-actions.compact .vocab-secondary { min-height: 42px; font-size: 13px; }

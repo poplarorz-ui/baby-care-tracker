@@ -10,6 +10,7 @@
   const GLOSS_SRC = "vocab-gloss.js?v=20261206-01";
   const WRITING_SRC = "vocab-writing.js?v=20261206-01";
   const DRILL_KEY = "kaoyan-vocab-drill-v1";
+  const MISSED_KEY = "kaoyan-vocab-missed-v1";
   const DRILL_BATCH = 20;
   const DAY_MS = 86400000;
   const DAY_START_HOUR = 4; // 凌晨 4 点前仍算前一天，夜里起来背不会被算成第二天
@@ -417,6 +418,37 @@
   }
   let drillPick = loadDrillPick();
   let lastDrill = null;
+
+  // 最近一组没想起来的词：当天有效，关掉页面也还在
+  function loadMissed() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(MISSED_KEY));
+      if (raw && raw.day === today() && Array.isArray(raw.words) && raw.words.length) return { day: raw.day, words: raw.words.filter((word) => typeof word === "string"), mode: raw.mode === "spell" ? "spell" : "recall" };
+    } catch { /* 忽略 */ }
+    return null;
+  }
+  function saveMissed(words, mode) {
+    try {
+      if (words.length) localStorage.setItem(MISSED_KEY, JSON.stringify({ day: today(), words, mode }));
+      else localStorage.removeItem(MISSED_KEY);
+    } catch { /* 忽略 */ }
+  }
+  function currentMissed() {
+    const missed = loadMissed();
+    if (!missed || !words) return null;
+    missed.words = missed.words.filter((word) => entryOf(word));
+    return missed.words.length ? missed : null;
+  }
+
+  // 只练上一组没想起来的词
+  function missedButtons(missed, mode, compact) {
+    const other = mode === "spell" ? "recall" : "spell";
+    const label = mode === "spell" ? `再拼这 ${missed.length} 个` : `只过没想起来的 ${missed.length} 个`;
+    return `<div class="vocab-cram-actions${compact ? " compact" : ""}">
+      <button class="vocab-primary" data-act="drill-missed" data-value="${mode}" type="button">${label}</button>
+      <button class="vocab-secondary" data-act="drill-missed" data-value="${other}" type="button">${other === "spell" ? "拼写这些" : "看词想义"}</button>
+    </div>`;
+  }
   const drillCount = new Map(); // 本次打开页面以来每个词被练过几次，用来轮换
 
   function setDrillPick(patch) {
@@ -471,18 +503,19 @@
     return list;
   }
 
-  function startDrill(src = drillPick.src, mode = drillPick.mode, cat = drillPick.cat) {
+  // only：只练这些词（上一组没想起来的），base：它们来自哪一组，练完“再来一遍”回到那一组
+  function startDrill(src = drillPick.src, mode = drillPick.mode, cat = drillPick.cat, only = null, base = null) {
     const day = today();
-    let pool = drillPool(src, cat);
+    let pool = only ? only.filter((word) => entryOf(word)) : drillPool(src, cat);
     if (!pool.length) return src === "today" ? renderList() : renderHome();
-    if (src !== "today") {
+    if (!only && src !== "today") {
       const keyed = pool.map((word) => [word, drillCount.get(word) || 0, drillScore(word, mode, day), Math.random()]);
       keyed.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
       pool = keyed.slice(0, DRILL_BATCH).map((item) => item[0]);
     }
     shuffle(pool);
     pool.forEach((word) => drillCount.set(word, (drillCount.get(word) || 0) + 1));
-    session = { cram: true, src, mode, cat, total: pool.length, main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0, missed: new Set(), right: 0 };
+    session = { cram: true, src, mode, cat, only: Boolean(only), base: base || { src, mode, cat }, total: pool.length, main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0, missed: new Set(), right: 0 };
     advance();
     renderStudy();
     if (mode === "spell" && !gloss) loadGloss().catch(() => { /* 只影响英美拼写互认 */ });
@@ -850,6 +883,13 @@
     </section>`;
   }
 
+  // 上一组没想起来的词还在：给个入口，不用整组重来或去清单里找
+  function missedEntry() {
+    const missed = currentMissed();
+    if (!missed) return "";
+    return `<div class="vocab-missed"><p>上一组没想起来的 <b>${missed.words.length}</b> 个：<span lang="en">${missed.words.slice(0, 8).map(esc).join("、")}${missed.words.length > 8 ? " …" : ""}</span></p>${missedButtons(missed.words, missed.mode, true)}</div>`;
+  }
+
   function drillHtml() {
     const sources = Object.entries(DRILL_SOURCES).filter(([key]) => key !== "writing" || writing);
     const counts = Object.fromEntries(sources.map(([key]) => [key, drillPool(key, key === "writing" ? drillPick.cat : "").length]));
@@ -865,6 +905,7 @@
     const empty = { today: "今天还没有背过单词", week: "近 7 天没有背过的词", all: "还没有学过的词", hard: "暂时没有易错词：复习时忘过、拼写拼错过的词会出现在这里", writing: "写作词表载入失败" }[pick.src];
     return `<section class="vocab-block vocab-drill">
       <h3>随时练 <small>不影响复习安排，可以一直练</small></h3>
+      ${missedEntry()}
       <div class="vocab-field"><span>练哪些</span><div class="vocab-chips vocab-chips-wrap">${sources.map(([key, label]) => chip("drill-src", key, `${label}<small>${counts[key]}</small>`, pick.src === key)).join("")}</div></div>
       ${extra}
       <div class="vocab-field"><span>怎么练</span><div class="vocab-chips">${Object.entries(DRILL_MODES).map(([key, label]) => chip("drill-mode", key, label, pick.mode === key)).join("")}</div></div>
@@ -1041,7 +1082,7 @@
   }
 
   function drillTitle() {
-    const source = session.src === "writing" && session.cat ? session.cat : DRILL_SOURCES[session.src];
+    const source = session.only ? "没想起来的词" : session.src === "writing" && session.cat ? session.cat : DRILL_SOURCES[session.src];
     return `${source} · ${session.mode === "spell" ? "拼写" : "重温"}`;
   }
 
@@ -1123,6 +1164,7 @@
             <button class="vocab-secondary" data-act="cram-spell" type="button">拼写一遍</button>
           </div>
           <p class="vocab-cram-note">把今天背过的词再过一遍，只加深印象，不改变之后的复习安排，可以反复来。</p>
+          ${missedEntry()}
         </section>` : `<p class="vocab-loading">今天还没有背过单词，先去完成今天的学习吧。</p>`}
         ${section("今天新学", fresh)}
         ${section("今天复习", reviewed)}
@@ -1132,20 +1174,26 @@
 
   function renderCramDone() {
     view = "finished";
-    const { total, missed: missedSet, right, src, mode, cat } = session;
+    const { total, missed: missedSet, right, mode, only, base } = session;
     const missed = [...missedSet];
     const spell = mode === "spell";
+    const src = base.src;
     session = null;
-    const more = src === "today" ? total : Math.min(DRILL_BATCH, drillPool(src, cat).length);
+    saveMissed(missed, mode);
+    const more = src === "today" ? drillPool("today", "").length : Math.min(DRILL_BATCH, drillPool(src, base.cat).length);
+    const title = only ? `没想起来的 ${total} 词又${spell ? "拼" : "过"}了一遍`
+      : src === "today" ? `今天的 ${total} 词又${spell ? "拼" : "过"}了一遍` : `这一组 ${total} 词${spell ? "拼" : "练"}完了`;
+    const again = src === "today" ? `今天的 ${more} 词再来一遍` : only ? `回到${DRILL_SOURCES[src]}，练下一组` : `接着练下一组 · ${more} 词`;
     panel.innerHTML = `${headerHtml()}
       <div class="vocab-body vocab-finished">
-        <p class="vocab-finished-mark" aria-hidden="true">👍</p>
-        <h3>${src === "today" ? `今天的 ${total} 词又${spell ? "拼" : "过"}了一遍` : `这一组 ${total} 词${spell ? "拼" : "练"}完了`}</h3>
-        <p>${spell ? `一次拼对 <b>${right}</b> 个。` : ""}${missed.length ? `${spell ? "拼错或用了提示" : "没马上想起来"}的 <b>${missed.length}</b> 个：<span lang="en">${missed.map(esc).join("、")}</span>` : spell ? "全部一次拼对。" : "这一遍全部记住了。"}</p>
-        ${more ? `<button class="vocab-secondary" data-act="drill-again" type="button">${src === "today" ? "再来一遍" : `接着练下一组 · ${more} 词`}</button>` : ""}
-        <button class="vocab-primary" data-act="${src === "today" ? "list" : "home"}" type="button">${src === "today" ? "返回今日清单" : "返回"}</button>
+        <p class="vocab-finished-mark" aria-hidden="true">${missed.length ? "👍" : "🎉"}</p>
+        <h3>${title}</h3>
+        <p>${spell ? `一次拼对 <b>${right}</b> 个。` : ""}${missed.length ? `${spell ? "拼错或用了提示" : "没马上想起来"}的 <b>${missed.length}</b> 个：<span lang="en">${missed.map(esc).join("、")}</span>` : spell ? "全部一次拼对。" : only ? "这些词这次全部想起来了。" : "这一遍全部记住了。"}</p>
+        ${missed.length ? missedButtons(missed, mode) : ""}
+        ${more ? `<button class="vocab-secondary" data-act="drill-again" type="button">${again}</button>` : ""}
+        <button class="vocab-${missed.length || more ? "link vocab-finished-back" : "primary"}" data-act="${src === "today" ? "list" : "home"}" type="button">${src === "today" ? "返回今日清单" : "返回"}</button>
       </div>`;
-    lastDrill = { src, mode, cat };
+    lastDrill = { src, mode: base.mode, cat: base.cat, missed, missedMode: mode };
     if (dirty) cloudSync();
   }
 
@@ -1194,6 +1242,13 @@
     else if (act === "cram-spell") startDrill("today", "spell", "");
     else if (act === "drill") startDrill();
     else if (act === "drill-again") { if (lastDrill) startDrill(lastDrill.src, lastDrill.mode, lastDrill.cat); else renderHome(); }
+    else if (act === "drill-missed") {
+      const mode = target.dataset.value === "spell" ? "spell" : "recall";
+      const fromDone = view === "finished" && lastDrill && lastDrill.missed.length;
+      const missed = fromDone ? { words: lastDrill.missed } : currentMissed();
+      if (!missed) renderHome();
+      else startDrill(fromDone ? lastDrill.src : "today", mode, fromDone ? lastDrill.cat : "", missed.words, fromDone ? { src: lastDrill.src, mode: lastDrill.mode, cat: lastDrill.cat } : { src: "today", mode, cat: "" });
+    }
     else if (act === "drill-src") setDrillPick({ src: target.dataset.value });
     else if (act === "drill-mode") setDrillPick({ mode: target.dataset.value });
     else if (act === "drill-cat") setDrillPick({ cat: target.dataset.value });

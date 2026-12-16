@@ -11,6 +11,8 @@
   const WRITING_SRC = "vocab-writing.js?v=20261206-01";
   const DRILL_KEY = "kaoyan-vocab-drill-v1";
   const MISSED_KEY = "kaoyan-vocab-missed-v1";
+  const DRILL_SESSION_KEY = "kaoyan-vocab-drill-session-v1"; // 练到一半的那一组
+  const DRILL_SEEN_KEY = "kaoyan-vocab-drill-seen-v1"; // 每个词最近一次被抽到随时练的时间，用来轮换
   const DRILL_BATCH = 20;
   const DAY_MS = 86400000;
   const DAY_START_HOUR = 4; // 凌晨 4 点前仍算前一天，夜里起来背不会被算成第二天
@@ -28,6 +30,12 @@
   // 拼写记录下标：拼对次数、拼错次数、连续拼对、最近一次的日期、修改时间
   const P_RIGHT = 0, P_WRONG = 1, P_STREAK = 2, P_DAY = 3, P_TS = 4;
   const SPELL_MASTERED = 2; // 连续拼对 2 次算会拼
+  // 强化记录下标：随时练没想起来次数、想起来次数、连续记住的天数、最近记住的日期、修改时间、
+  // 手动标记（1 加入）、移出时的累计错误数（-1 未移出）、最近一次没想起来的日期
+  const W_MISS = 0, W_HIT = 1, W_OK = 2, W_OKDAY = 3, W_TS = 4, W_PIN = 5, W_GRAD = 6, W_MISSDAY = 7;
+  const WEAK_MIN_ERRORS = 2; // 累计错 2 次进入强化清单
+  const WEAK_GRAD_DAYS = 3; // 连续 3 个不同的日子都记住才移出
+  const WEAK_REPEAT = 2; // 强化时一轮里要答对 2 次
 
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const round2 = (value) => Math.round(value * 100) / 100;
@@ -54,7 +62,7 @@
 
   function emptyState() {
     // fresh：[日期, 当天新学的词]，用于“今日清单”
-    return { v: 1, settings: { newPerDay: 40, examDate: "", autoSpeak: true, writingFirst: false, ts: 0 }, cards: {}, log: {}, fresh: [0, []], spell: {} };
+    return { v: 1, settings: { newPerDay: 40, examDate: "", autoSpeak: true, writingFirst: false, ts: 0 }, cards: {}, log: {}, fresh: [0, []], spell: {}, weak: {}, notes: {} };
   }
 
   function validCard(card) {
@@ -86,6 +94,16 @@
     if (raw.spell && typeof raw.spell === "object") {
       for (const [word, item] of Object.entries(raw.spell)) {
         if (Array.isArray(item) && item.length >= 5 && item.every((value) => typeof value === "number" && Number.isFinite(value))) state.spell[word] = item.slice(0, 5);
+      }
+    }
+    if (raw.weak && typeof raw.weak === "object") {
+      for (const [word, item] of Object.entries(raw.weak)) {
+        if (Array.isArray(item) && item.length >= 8 && item.every((value) => typeof value === "number" && Number.isFinite(value))) state.weak[word] = item.slice(0, 8);
+      }
+    }
+    if (raw.notes && typeof raw.notes === "object") {
+      for (const [word, item] of Object.entries(raw.notes)) {
+        if (Array.isArray(item) && typeof item[0] === "string" && Number.isFinite(item[1])) state.notes[word] = [item[0].slice(0, 200), item[1]];
       }
     }
     return state;
@@ -371,6 +389,7 @@
   }
 
   function advance() {
+    noteEditing = null;
     session.revealed = false;
     session.typed = "";
     session.hint = 0;
@@ -403,14 +422,132 @@
 
   const isKnownSkip = (card) => card[REPS] === 1 && card[S] === KNOWN_STABILITY && card[ST] === 0;
 
-  /* ---------- 随时练：不改动复习安排，可以一直反复练 ---------- */
+  /* ---------- 强化清单：总记不住、错误率高的词 ---------- */
 
-  const DRILL_SOURCES = { today: "今天的词", week: "近 7 天", all: "全部已学", hard: "易错词", writing: "写作翻译" };
+  const nowSec = () => Math.floor(Date.now() / 1000);
+
+  // 累计错误：复习时忘记 + 随时练没想起来 + 拼错
+  function errorsOf(word) {
+    const card = state.cards[word];
+    const item = state.weak[word];
+    const spell = state.spell[word];
+    return (card ? card[LAPSES] : 0) + (item ? item[W_MISS] : 0) + (spell ? spell[P_WRONG] : 0);
+  }
+  function attemptsOf(word) {
+    const card = state.cards[word];
+    const item = state.weak[word];
+    const spell = state.spell[word];
+    return (card ? card[REPS] : 0) + (item ? item[W_MISS] + item[W_HIT] : 0) + (spell ? spell[P_RIGHT] + spell[P_WRONG] : 0);
+  }
+  function inWeak(word) {
+    const item = state.weak[word];
+    if (item && item[W_PIN] === 1) return true;
+    const errors = errorsOf(word);
+    if (errors < WEAK_MIN_ERRORS) return false;
+    // 移出后再错一次就回来
+    return !item || item[W_GRAD] < 0 || errors > item[W_GRAD];
+  }
+  function weakList() {
+    if (!words) return [];
+    const candidates = new Set([...Object.keys(state.cards), ...Object.keys(state.weak), ...Object.keys(state.spell)]);
+    const rate = (word) => errorsOf(word) / Math.max(1, attemptsOf(word));
+    return [...candidates].filter((word) => entryOf(word) && inWeak(word))
+      .sort((a, b) => rate(b) - rate(a) || errorsOf(b) - errorsOf(a));
+  }
+
+  // 记一次结果。counted：这次的对错是否只记在强化记录里（复习和拼写各有自己的计数）
+  // 返回 true 表示这个词连续几天都记住了，移出强化清单
+  function recordOutcome(word, ok, counted) {
+    if (ok && !state.weak[word] && !inWeak(word)) return false;
+    const day = today();
+    const item = state.weak[word] ? state.weak[word].slice() : [0, 0, 0, -1, 0, 0, -1, -1];
+    if (ok) {
+      if (counted) item[W_HIT] += 1;
+      if (item[W_OKDAY] !== day && item[W_MISSDAY] !== day) { item[W_OK] += 1; item[W_OKDAY] = day; }
+    } else {
+      if (counted) item[W_MISS] += 1;
+      item[W_OK] = 0;
+      item[W_MISSDAY] = day;
+    }
+    item[W_TS] = nowSec();
+    state.weak[word] = item;
+    if (ok && item[W_OK] >= WEAK_GRAD_DAYS && inWeak(word)) {
+      item[W_GRAD] = errorsOf(word);
+      item[W_PIN] = 0;
+      item[W_OK] = 0;
+      return true;
+    }
+    return false;
+  }
+
+  function toggleWeak(word) {
+    const item = state.weak[word] ? state.weak[word].slice() : [0, 0, 0, -1, 0, 0, -1, -1];
+    if (inWeak(word)) { item[W_PIN] = 0; item[W_GRAD] = errorsOf(word); item[W_OK] = 0; }
+    else { item[W_PIN] = 1; item[W_GRAD] = -1; }
+    item[W_TS] = nowSec();
+    state.weak[word] = item;
+    saveState();
+  }
+
+  // 随时练没想起来：记忆比排期估计的弱，下次复习提前到明天（只会提前，不会推后）
+  function pullForward(word) {
+    const card = state.cards[word];
+    const day = today();
+    if (!card || card[ST] !== 0 || card[DUE] <= day + 1) return;
+    const next = card.slice();
+    next[DUE] = day + 1;
+    next[TS] = nowSec();
+    state.cards[word] = next;
+  }
+
+  // 易混词：拼写只差一两个字母的大纲词（派生词、词形变化不算）
+  const similarCache = new Map();
+  function editDistance(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let prev = Array.from({ length: b.length + 1 }, (_, index) => index);
+    for (let i = 1; i <= a.length; i += 1) {
+      const row = [i];
+      let best = i;
+      for (let j = 1; j <= b.length; j += 1) {
+        row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (row[j] < best) best = row[j];
+      }
+      if (best > max) return max + 1;
+      prev = row;
+    }
+    return prev[b.length];
+  }
+  function similarWords(word) {
+    if (similarCache.has(word)) return similarCache.get(word);
+    const lower = word.toLowerCase();
+    const result = [];
+    if (words && lower.length >= 4 && /^[a-z]+$/.test(lower)) {
+      const max = lower.length >= 7 ? 2 : 1;
+      const related = new Set((family[word] || "").split("|"));
+      for (const entry of words) {
+        const other = entry[0].toLowerCase();
+        if (other === lower || related.has(entry[0]) || !/^[a-z]+$/.test(other) || other.startsWith(lower) || lower.startsWith(other)) continue;
+        if ((family[entry[0]] || "").split("|").includes(word)) continue;
+        const distance = editDistance(lower, other, max);
+        if (distance <= max) result.push([distance, entry]);
+        if (result.length >= 12) break;
+      }
+      result.sort((a, b) => a[0] - b[0]);
+    }
+    const picked = result.slice(0, 3).map((item) => item[1]);
+    similarCache.set(word, picked);
+    return picked;
+  }
+
+  /* ---------- 随时练：可以一直反复练 ---------- */
+
+  const DRILL_SOURCES = { today: "今天的词", week: "近 7 天", all: "全部已学", weak: "强化清单", writing: "写作翻译" };
   const DRILL_MODES = { recall: "看词想义", spell: "看义拼写" };
 
   function loadDrillPick() {
     try {
       const raw = JSON.parse(localStorage.getItem(DRILL_KEY)) || {};
+      if (raw.src === "hard") raw.src = "weak";
       return { src: DRILL_SOURCES[raw.src] ? raw.src : "today", mode: DRILL_MODES[raw.mode] ? raw.mode : "recall", cat: typeof raw.cat === "string" ? raw.cat : "" };
     } catch {
       return { src: "today", mode: "recall", cat: "" };
@@ -449,17 +586,96 @@
       <button class="vocab-secondary" data-act="drill-missed" data-value="${other}" type="button">${other === "spell" ? "拼写这些" : "看词想义"}</button>
     </div>`;
   }
-  const drillCount = new Map(); // 本次打开页面以来每个词被练过几次，用来轮换
+  // 每个词最近一次被抽到的时间：下一组先出最久没练的，不会每次都从头开始
+  let drillSeen = {};
+  try { drillSeen = JSON.parse(localStorage.getItem(DRILL_SEEN_KEY)) || {}; } catch { drillSeen = {}; }
+  function markSeen(list) {
+    const now = nowSec();
+    list.forEach((word) => { drillSeen[word] = now; });
+    try { localStorage.setItem(DRILL_SEEN_KEY, JSON.stringify(drillSeen)); } catch { /* 忽略 */ }
+  }
+
+  // 练到一半的那一组：每答一个词存一次，下次打开接着练
+  function saveDrillSession() {
+    try {
+      if (!session || !session.cram || !session.cur) { localStorage.removeItem(DRILL_SESSION_KEY); return; }
+      const s = session;
+      localStorage.setItem(DRILL_SESSION_KEY, JSON.stringify({
+        day: today(), src: s.src, mode: s.mode, cat: s.cat, only: s.only, base: s.base, total: s.total, repeat: s.repeat, tick: s.tick,
+        cur: [s.cur.w, s.cur.k], main: s.main.map((item) => item.w), learn: s.learn, missed: [...s.missed], answered: [...s.answered],
+        need: s.need, right: s.right, graduated: s.graduated,
+      }));
+    } catch { /* 忽略 */ }
+  }
+  function clearDrillSession() {
+    try { localStorage.removeItem(DRILL_SESSION_KEY); } catch { /* 忽略 */ }
+  }
+  function loadDrillSession() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(DRILL_SESSION_KEY));
+      if (!raw || !words || !Array.isArray(raw.main) || !Array.isArray(raw.cur) || !DRILL_SOURCES[raw.src]) return null;
+      const base = raw.base && DRILL_SOURCES[raw.base.src] ? raw.base : { src: raw.src, mode: raw.mode, cat: raw.cat || "" };
+      // 今天的词只在当天有效；其他的一周内都能接着练
+      if ((raw.src === "today" || base.src === "today") && raw.day !== today()) return null;
+      if (raw.day < today() - 7) return null;
+      const valid = (word) => typeof word === "string" && Boolean(entryOf(word));
+      const strings = (list) => (Array.isArray(list) ? list.filter(valid) : []);
+      const main = strings(raw.main);
+      const learn = Array.isArray(raw.learn) ? raw.learn.filter((item) => item && valid(item.w)).map((item) => ({ w: item.w, at: Number(item.at) || 0 })) : [];
+      const cur = valid(raw.cur[0]) ? { w: raw.cur[0], k: raw.cur[1] === "l" ? "l" : "c" } : null;
+      if (!cur && !main.length && !learn.length) return null;
+      return {
+        src: raw.src, mode: raw.mode === "spell" ? "spell" : "recall", cat: typeof raw.cat === "string" ? raw.cat : "", only: Boolean(raw.only), base,
+        total: Number(raw.total) || main.length + learn.length + 1, repeat: raw.repeat === WEAK_REPEAT ? WEAK_REPEAT : 1, tick: Number(raw.tick) || 0,
+        cur, main, learn, missed: strings(raw.missed), answered: strings(raw.answered),
+        need: raw.need && typeof raw.need === "object" ? raw.need : {}, right: Number(raw.right) || 0, graduated: strings(raw.graduated),
+      };
+    } catch {
+      return null;
+    }
+  }
+  const savedLeft = (saved) => saved.main.length + saved.learn.length + (saved.cur ? 1 : 0);
+  function sourceTitle(src, cat, only) {
+    return only ? "没想起来的词" : src === "writing" && cat ? cat : DRILL_SOURCES[src];
+  }
+
+  function resumeDrill() {
+    const saved = loadDrillSession();
+    if (!saved) return renderHome();
+    session = {
+      cram: true, src: saved.src, mode: saved.mode, cat: saved.cat, only: saved.only, base: saved.base, total: saved.total, repeat: saved.repeat,
+      main: saved.main.map((word) => ({ w: word, k: "c" })), learn: saved.learn, tick: saved.tick, cur: null, revealed: false, undo: null, done: 0,
+      missed: new Set(saved.missed), answered: new Set(saved.answered), need: saved.need, right: saved.right, graduated: saved.graduated,
+    };
+    if (saved.cur) {
+      session.cur = saved.cur;
+      session.typed = "";
+      session.hint = 0;
+      session.result = null;
+    } else {
+      advance();
+    }
+    renderStudy();
+    if (saved.mode === "spell" && !gloss) loadGloss().catch(() => { /* 只影响英美拼写互认 */ });
+  }
+
+  function resumeHtml() {
+    const saved = loadDrillSession();
+    if (!saved) return "";
+    const left = savedLeft(saved);
+    return `<div class="vocab-resume">
+      <p>上次练到一半：<b>${esc(sourceTitle(saved.src, saved.cat, saved.only))} · ${DRILL_MODES[saved.mode]}</b>，${saved.total} 词还剩 <b>${left}</b> 个</p>
+      <div class="vocab-cram-actions compact">
+        <button class="vocab-primary" data-act="resume" type="button">接着练 · 剩 ${left} 词</button>
+        <button class="vocab-secondary" data-act="resume-drop" type="button">不练了</button>
+      </div>
+    </div>`;
+  }
 
   function setDrillPick(patch) {
     drillPick = { ...drillPick, ...patch };
     try { localStorage.setItem(DRILL_KEY, JSON.stringify(drillPick)); } catch { /* 忽略 */ }
     renderHome();
-  }
-
-  function spellHard(word) {
-    const item = state.spell[word];
-    return Boolean(item && item[P_WRONG] > 0 && item[P_STREAK] < SPELL_MASTERED);
   }
 
   function drillPool(src, cat) {
@@ -468,6 +684,7 @@
       const { fresh, reviewed } = todayWords();
       return [...fresh, ...reviewed];
     }
+    if (src === "weak") return weakList();
     if (src === "writing") {
       if (!writing) return [];
       return (cat && writing[cat] ? writing[cat] : writingAll).filter((word) => entryOf(word));
@@ -476,10 +693,8 @@
     for (const [word, card] of Object.entries(state.cards)) {
       if (!wordIndex.has(word) || isKnownSkip(card)) continue;
       if (src === "week" && card[LAST] < day - 6) continue;
-      if (src === "hard" && !(card[LAPSES] > 0 || card[ST] === 1 || card[D] >= 7 || spellHard(word))) continue;
       pool.push(word);
     }
-    if (src === "hard") for (const word of Object.keys(state.spell)) if (spellHard(word) && !pool.includes(word) && entryOf(word)) pool.push(word);
     return pool;
   }
 
@@ -509,14 +724,21 @@
     let pool = only ? only.filter((word) => entryOf(word)) : drillPool(src, cat);
     if (!pool.length) return src === "today" ? renderList() : renderHome();
     if (!only && src !== "today") {
-      const keyed = pool.map((word) => [word, drillCount.get(word) || 0, drillScore(word, mode, day), Math.random()]);
+      // 先出最久没练过的，同样久的先出更该练的
+      const keyed = pool.map((word) => [word, drillSeen[word] || 0, drillScore(word, mode, day), Math.random()]);
       keyed.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
       pool = keyed.slice(0, DRILL_BATCH).map((item) => item[0]);
     }
     shuffle(pool);
-    pool.forEach((word) => drillCount.set(word, (drillCount.get(word) || 0) + 1));
-    session = { cram: true, src, mode, cat, only: Boolean(only), base: base || { src, mode, cat }, total: pool.length, main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0, missed: new Set(), right: 0 };
+    markSeen(pool);
+    const origin = base || { src, mode, cat };
+    session = {
+      cram: true, src, mode, cat, only: Boolean(only), base: origin, total: pool.length, repeat: origin.src === "weak" ? WEAK_REPEAT : 1,
+      main: pool.map((word) => ({ w: word, k: "c" })), learn: [], tick: 0, cur: null, revealed: false, undo: null, done: 0,
+      missed: new Set(), answered: new Set(), need: {}, right: 0, graduated: [],
+    };
     advance();
+    saveDrillSession();
     renderStudy();
     if (mode === "spell" && !gloss) loadGloss().catch(() => { /* 只影响英美拼写互认 */ });
   }
@@ -525,11 +747,31 @@
     const current = session && session.cur;
     if (!current || !session.revealed) return;
     if (session.cram) {
+      const word = current.w;
+      const spell = session.mode === "spell";
+      const first = !session.answered.has(word);
+      session.answered.add(word);
       session.tick += 1;
-      if (grade <= 2) { session.missed.add(current.w); session.learn.push({ w: current.w, at: session.tick + 4 }); }
-      else if (!session.missed.has(current.w)) session.right += 1;
-      else session.done += 1;
+      if (grade <= 2) {
+        // 每个词每组只记第一次没想起来；拼写的对错已经记在拼写记录里
+        if (!session.missed.has(word)) {
+          session.missed.add(word);
+          recordOutcome(word, false, !spell);
+          if (!spell) pullForward(word);
+        }
+        session.need[word] = session.repeat;
+        session.learn.push({ w: word, at: session.tick + 3 });
+      } else {
+        if (first && recordOutcome(word, true, !spell)) session.graduated.push(word);
+        const need = (session.need[word] === undefined ? session.repeat : session.need[word]) - 1;
+        session.need[word] = need;
+        // 强化：答对一次还不够，隔几个词再确认一次
+        if (need > 0) session.learn.push({ w: word, at: session.tick + 5 });
+        else if (!session.missed.has(word)) session.right += 1;
+      }
+      saveState();
       advance();
+      saveDrillSession();
       return renderStudy();
     }
     const day = today();
@@ -547,6 +789,7 @@
       cur: { ...current },
       done: session.done,
       fresh: [state.fresh[0], state.fresh[1].slice()],
+      weak: state.weak[word] ? state.weak[word].slice() : null,
     };
     const next = schedule(previous, grade, day, true);
     state.cards[word] = next;
@@ -567,6 +810,8 @@
     } else if (current.k === "r") {
       entry[L_REV] += 1;
       if (grade === 1) entry[L_AGAIN] += 1;
+      if (grade === 1) recordOutcome(word, false, false);
+      else if (grade >= 3) recordOutcome(word, true, false);
     }
     session.tick += 1;
     session.done += 1;
@@ -587,6 +832,7 @@
     session.cur = snapshot.cur;
     session.done = snapshot.done;
     state.fresh = snapshot.fresh;
+    if (snapshot.weak) state.weak[snapshot.word] = snapshot.weak; else delete state.weak[snapshot.word];
     session.revealed = true;
     session.undo = null;
     saveState();
@@ -711,6 +957,14 @@
       const local = state.spell[word];
       if (!local || item[P_TS] > local[P_TS]) { state.spell[word] = item; changed = true; }
     }
+    for (const [word, item] of Object.entries(remote.weak)) {
+      const local = state.weak[word];
+      if (!local || item[W_TS] > local[W_TS]) { state.weak[word] = item; changed = true; }
+    }
+    for (const [word, item] of Object.entries(remote.notes)) {
+      const local = state.notes[word];
+      if (!local || item[1] > local[1]) { state.notes[word] = item; changed = true; }
+    }
     if (remote.settings.ts > state.settings.ts) { state.settings = remote.settings; changed = true; }
     if (remote.fresh[0] > state.fresh[0]) { state.fresh = remote.fresh; changed = true; }
     else if (remote.fresh[0] === state.fresh[0]) {
@@ -721,7 +975,7 @@
 
   function canonical(value) {
     const sortKeys = (object) => Object.keys(object).sort().map((key) => [key, object[key]]);
-    return JSON.stringify([value.settings.newPerDay, value.settings.examDate, value.settings.autoSpeak, value.settings.writingFirst, sortKeys(value.cards), sortKeys(value.log), value.fresh[0], value.fresh[1].slice().sort(), sortKeys(value.spell)]);
+    return JSON.stringify([value.settings.newPerDay, value.settings.examDate, value.settings.autoSpeak, value.settings.writingFirst, sortKeys(value.cards), sortKeys(value.log), value.fresh[0], value.fresh[1].slice().sort(), sortKeys(value.spell), sortKeys(value.weak), sortKeys(value.notes)]);
   }
 
   async function cloudSync() {
@@ -749,7 +1003,7 @@
           if (panelOpen() && view === "home") renderHome();
         }
         if (remote && canonical(remote) === canonical(state)) { completed = true; break; }
-        if (!Object.keys(state.cards).length && !Object.keys(state.spell).length && !remote) { completed = true; break; }
+        if (!Object.keys(state.cards).length && !Object.keys(state.spell).length && !Object.keys(state.weak).length && !remote) { completed = true; break; }
         const body = {
           message: "Sync vocabulary progress",
           content: bytesToBase64(new TextEncoder().encode(JSON.stringify({ app: "考研背单词", syncedAt: new Date().toISOString(), ...state }))),
@@ -902,14 +1156,14 @@
       extra = `<div class="vocab-cats">${chip("drill-cat", "", "全部", !pick.cat)}${Object.keys(writing).map((cat) => chip("drill-cat", cat, cat, pick.cat === cat)).join("")}</div>
         <p class="vocab-drill-note">作文、翻译里最常用来表达观点、因果和社会话题的词，共 ${writingAll.length} 个，会拼 ${spelled} 个。写作要能拼出来，建议多用“看义拼写”。</p>`;
     }
-    const empty = { today: "今天还没有背过单词", week: "近 7 天没有背过的词", all: "还没有学过的词", hard: "暂时没有易错词：复习时忘过、拼写拼错过的词会出现在这里", writing: "写作词表载入失败" }[pick.src];
+    const empty = { today: "今天还没有背过单词", week: "近 7 天没有背过的词", all: "还没有学过的词", weak: `强化清单还是空的：复习时忘记、随时练没想起来、拼错，累计 ${WEAK_MIN_ERRORS} 次的词会自动加进来，也可以在卡片背面手动加入`, writing: "写作词表载入失败" }[pick.src];
     return `<section class="vocab-block vocab-drill">
-      <h3>随时练 <small>不影响复习安排，可以一直练</small></h3>
+      <h3>随时练 <small>可以一直练，记得上次练到哪</small></h3>
       ${missedEntry()}
       <div class="vocab-field"><span>练哪些</span><div class="vocab-chips vocab-chips-wrap">${sources.map(([key, label]) => chip("drill-src", key, `${label}<small>${counts[key]}</small>`, pick.src === key)).join("")}</div></div>
       ${extra}
       <div class="vocab-field"><span>怎么练</span><div class="vocab-chips">${Object.entries(DRILL_MODES).map(([key, label]) => chip("drill-mode", key, label, pick.mode === key)).join("")}</div></div>
-      ${size ? `<button class="vocab-secondary" data-act="drill" type="button">开始${DRILL_MODES[pick.mode]} · ${size} 词${pick.src === "today" ? "" : "一组，练完可以接着练"}</button>` : `<p class="vocab-drill-note">${empty}</p>`}
+      ${size ? `<button class="vocab-secondary" data-act="drill" type="button">开始${DRILL_MODES[pick.mode]} · ${size} 词${pick.src === "today" ? "" : "一组，接着上次往下练"}</button>` : `<p class="vocab-drill-note">${empty}</p>`}
     </section>`;
   }
 
@@ -923,6 +1177,7 @@
     const percent = (count) => (info.total ? (count / info.total) * 100 : 0);
     const todayList = todayWords();
     const listed = todayList.fresh.length + todayList.reviewed.length;
+    const weakCount = weakList().length;
     let action;
     if (pending) {
       action = `<button class="vocab-primary" data-act="start" type="button">${info.todayNew + info.todayReview ? "继续学习" : "开始今天的学习"} · ${pending} 词</button>`;
@@ -939,7 +1194,9 @@
             <div><strong>${info.todayNew + info.todayReview}</strong><small>今天已背</small></div>
           </div>
           ${action}
+          ${resumeHtml()}
           ${listed ? `<button class="vocab-secondary vocab-list-entry" data-act="list" type="button">今日清单 · ${listed} 词，可以再过一遍</button>` : ""}
+          ${weakCount ? `<button class="vocab-secondary vocab-list-entry" data-act="weak" type="button">强化清单 · ${weakCount} 个总记不住的词</button>` : ""}
         </section>
         <section class="vocab-block">
           <h3>总进度 <small>${info.learned} / ${info.total}</small></h3>
@@ -962,8 +1219,10 @@
             <li><b>快忘的时候才复习。</b>按记忆曲线给每个词单独排下次复习时间：记得越稳间隔越长（1 天 → 几天 → 几周 → 几个月），忘了就缩短并在当天再出现，直到想起来为止。</li>
             <li><b>先背最值的词。</b>词表按“真题词频 × 难度 × 学术词”排序，高频又容易丢分的词排在前面；早就认识的词点“太简单”直接跳过，不占每日名额。</li>
             <li><b>每天先把复习清零，</b>再学新词。复习堆积比少学几个新词损失大得多；实在忙的那天只做复习也可以。</li>
-            <li><b>随时练</b>可以一直反复练今天的词、近 7 天的词、全部已学、易错词或写作翻译高频词，每组 20 个，优先出本次练得少、快忘、拼错过的词；它只加深印象，不改变上面的复习安排。</li>
-            <li><b>看义拼写</b>看中文和例句拼出单词，作文和翻译要用的词光认识不够。拼错的词这一组里会再出现，也会进入“易错词”；英式、美式拼法都算对。</li>
+            <li><b>随时练</b>可以一直反复练今天的词、近 7 天的词、全部已学、强化清单或写作翻译高频词，每组 20 个。练到一半退出，下次点“接着练”从原处继续；下一组先出最久没练过的词，不会每次从头开始。随时练里没想起来的词，下次复习会提前到明天。</li>
+            <li><b>强化清单</b>收集总记不住的词：复习时忘记、随时练没想起来、拼错，累计 ${WEAK_MIN_ERRORS} 次自动加入，也可以手动加入。强化时每个词一轮里要隔几个词再答对一次才算过（反复提取比看一遍记得牢）；要在 ${WEAK_GRAD_DAYS} 个不同的日子都记住才移出，再错又会回来。</li>
+            <li><b>难词换个角度记：</b>强化清单里的词背面会列出拼写只差一两个字母的易混词，对比着记；也可以写一句自己的助记（拆词根、联想、造句），自己想出来的记得最牢。</li>
+            <li><b>看义拼写</b>看中文和例句拼出单词，作文和翻译要用的词光认识不够。拼错的词这一组里会再出现，也会算进强化清单；英式、美式拼法都算对。</li>
             <li>如实评分：<b>忘了</b> = 想不起来或想错；<b>模糊</b> = 想了很久才对；<b>认识</b> = 很快想起；<b>太简单</b> = 不用想。</li>
           </ul>
         </details>
@@ -1045,7 +1304,8 @@
     session.main.forEach((item) => { remaining[item.k] += 1; });
     if (current.k !== "l") remaining[current.k] += 1;
     const learnLeft = session.learn.length + (current.k === "l" ? 1 : 0);
-    const kind = cram ? ["重温", "learn"] : { n: ["新词", "new"], r: ["复习", "review"], l: ["巩固", "learn"] }[current.k];
+    const confirming = cram && session.repeat > 1 && current.k === "l" && session.need[current.w] > 0 && !session.missed.has(current.w);
+    const kind = cram ? [confirming ? "再确认一次" : session.base.src === "weak" ? "强化" : "重温", "learn"] : { n: ["新词", "new"], r: ["复习", "review"], l: ["巩固", "learn"] }[current.k];
     const grades = cram ? [[1, "没记住", "again", "稍后再现"], [3, "记住了", "good", "下一个"]] : [[1, "忘了", "again"], [2, "模糊", "hard"], [3, "认识", "good"]];
     if (!cram && current.k !== "l") grades.push([4, "太简单", "easy"]);
     if (session.revealed && !gloss) {
@@ -1058,6 +1318,7 @@
       <div class="vocab-answer">
         <p class="vocab-meaning">${esc(entry[2])}</p>
         ${detailHtml(entry[0])}
+        ${cardToolsHtml(entry[0])}
         ${entry[3] ? `<blockquote><p lang="en">${sentenceHtml(entry[3], entry[0])}</p><div class="vocab-gloss" hidden aria-live="polite"></div><p class="vocab-translation">${esc(entry[4])}</p><p class="vocab-source">${esc(entry[5])}${entry[6] ? ` · 考研真题出现 ${entry[6]} 次` : ""} · 点例句里的单词看释义</p></blockquote>` : ""}
       </div>` : `<p class="vocab-prompt">先在心里说出中文意思，再看答案</p>`;
     const footer = session.revealed
@@ -1078,12 +1339,47 @@
         ${back}
       </div>
       <div class="vocab-study-footer">${footer}</div>`;
+    focusNote();
     if (!session.revealed && state.settings.autoSpeak) speak(entry[0]);
   }
 
+  function focusNote() {
+    const area = panel.querySelector("#vocabNoteInput");
+    if (area) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
+  }
+
+  let noteEditing = null; // 正在写助记的词
+
+  function confusableHtml(word) {
+    const list = similarWords(word);
+    if (!list.length) return "";
+    return `<div class="vocab-family vocab-confusable"><h4>易混词 · 对比着记</h4>${list.map((entry) => `<button data-act="speak" data-value="${esc(entry[0])}" type="button"><b lang="en">${esc(entry[0])}</b><span>${esc(entry[2])}</span></button>`).join("")}</div>`;
+  }
+
+  // 卡片背面：助记、加入/移出强化清单、易混词
+  function cardToolsHtml(word) {
+    const weak = inWeak(word);
+    const note = state.notes[word] && state.notes[word][0] ? state.notes[word][0] : "";
+    const editor = noteEditing === word
+      ? `<form class="vocab-note-form" data-act="note-form"><textarea id="vocabNoteInput" maxlength="200" rows="2" placeholder="拆词根、找联想、造个句……自己想出来的最好记">${esc(note)}</textarea><div><button class="vocab-link" data-act="note-cancel" type="button">取消</button><button class="vocab-link" type="submit">保存</button></div></form>`
+      : note ? `<p class="vocab-note"><b>助记</b>${esc(note)}</p>` : "";
+    return `${editor}
+      <div class="vocab-card-tools">
+        <button class="vocab-link${weak ? " on" : ""}" data-act="weak-toggle" data-value="${esc(word)}" type="button">${weak ? "★ 在强化清单" : "☆ 加入强化清单"}</button>
+        ${noteEditing === word ? "" : `<button class="vocab-link" data-act="note-edit" data-value="${esc(word)}" type="button">${note ? "✎ 改助记" : "✎ 写助记"}</button>`}
+      </div>
+      ${weak ? confusableHtml(word) : ""}`;
+  }
+
+  function saveNote(word, text) {
+    state.notes[word] = [text.trim().slice(0, 200), nowSec()];
+    noteEditing = null;
+    saveState();
+  }
+
   function drillTitle() {
-    const source = session.only ? "没想起来的词" : session.src === "writing" && session.cat ? session.cat : DRILL_SOURCES[session.src];
-    return `${source} · ${session.mode === "spell" ? "拼写" : "重温"}`;
+    const source = sourceTitle(session.src, session.cat, session.only);
+    return `${source} · ${session.mode === "spell" ? "拼写" : session.base.src === "weak" ? "强化" : "重温"}`;
   }
 
   function renderSpell() {
@@ -1112,6 +1408,7 @@
         <div class="vocab-answer">
           <p class="vocab-meaning">${esc(entry[2])}</p>
           ${detailHtml(word)}
+          ${cardToolsHtml(word)}
           ${entry[3] ? `<blockquote><p lang="en">${sentenceHtml(entry[3], word)}</p><div class="vocab-gloss" hidden aria-live="polite"></div><p class="vocab-translation">${esc(entry[4])}</p></blockquote>` : ""}
         </div>`;
     }
@@ -1129,6 +1426,7 @@
         ${body}
       </div>
       <div class="vocab-study-footer">${footer}</div>`;
+    focusNote();
     const input = panel.querySelector("#vocabSpellInput");
     if (input) {
       input.focus();
@@ -1163,7 +1461,8 @@
             <button class="vocab-primary" data-act="cram" type="button">再来一遍 · ${total} 词</button>
             <button class="vocab-secondary" data-act="cram-spell" type="button">拼写一遍</button>
           </div>
-          <p class="vocab-cram-note">把今天背过的词再过一遍，只加深印象，不改变之后的复习安排，可以反复来。</p>
+          <p class="vocab-cram-note">把今天背过的词再过一遍，可以反复来；没想起来的词下次复习会提前到明天。</p>
+          ${resumeHtml()}
           ${missedEntry()}
         </section>` : `<p class="vocab-loading">今天还没有背过单词，先去完成今天的学习吧。</p>`}
         ${section("今天新学", fresh)}
@@ -1172,26 +1471,82 @@
     if (!gloss) loadGloss().then(() => { if (panelOpen() && view === "list") renderList(); }).catch(() => { /* 没有词性也能看清单 */ });
   }
 
+  function renderWeak() {
+    const oldBody = view === "weak" && panel.querySelector(".vocab-body");
+    const scroll = oldBody ? oldBody.scrollTop : 0;
+    view = "weak";
+    session = null;
+    const list = weakList();
+    const size = Math.min(DRILL_BATCH, list.length);
+    const rows = list.map((word) => {
+      const entry = entryOf(word);
+      const card = state.cards[word];
+      const item = state.weak[word];
+      const spell = state.spell[word];
+      const parts = [];
+      const forgot = (card ? card[LAPSES] : 0) + (item ? item[W_MISS] : 0);
+      if (forgot) parts.push(`忘 ${forgot} 次`);
+      if (spell && spell[P_WRONG]) parts.push(`拼错 ${spell[P_WRONG]} 次`);
+      const attempts = attemptsOf(word);
+      if (attempts && errorsOf(word)) parts.push(`错误率 ${Math.round((errorsOf(word) / attempts) * 100)}%`);
+      if (item && item[W_PIN] === 1) parts.push("手动加入");
+      const okDays = item ? item[W_OK] : 0;
+      const note = state.notes[word] && state.notes[word][0];
+      return `<li>
+        <button data-act="speak" data-value="${esc(word)}" type="button" aria-label="朗读 ${esc(word)}"><b lang="en">${esc(word)}</b><i>${posTags(word)}</i></button>
+        <span>${esc(entry[2])}</span>
+        ${note ? `<span class="vocab-weak-note">助记：${esc(note)}</span>` : ""}
+        <small>${parts.join(" · ")}${parts.length ? " · " : ""}${okDays ? `已连续记住 ${okDays} 天，再 ${WEAK_GRAD_DAYS - okDays} 天移出` : `连续 ${WEAK_GRAD_DAYS} 天记住就移出`}</small>
+        <em><button class="vocab-weak-remove" data-act="weak-remove" data-value="${esc(word)}" type="button">移出</button></em>
+      </li>`;
+    }).join("");
+    panel.innerHTML = `
+      <header class="vocab-study-bar">
+        <button class="vocab-link" data-act="home" type="button">‹ 返回</button>
+        <p><span>强化清单 · ${list.length} 词</span></p>
+        <span class="vocab-bar-spacer"></span>
+      </header>
+      <div class="vocab-body">
+        ${list.length ? `<section class="vocab-today">
+          <div class="vocab-cram-actions">
+            <button class="vocab-primary" data-act="drill-weak" data-value="recall" type="button">强化一轮 · ${size} 词</button>
+            <button class="vocab-secondary" data-act="drill-weak" data-value="spell" type="button">拼写一轮</button>
+          </div>
+          <p class="vocab-cram-note">每个词这一轮里要隔几个词再答对一次才算过；在 ${WEAK_GRAD_DAYS} 个不同的日子都记住会自动移出，再错又会回来。每轮先出最久没练的，可以一轮接一轮。</p>
+          ${resumeHtml()}
+        </section>
+        <section class="vocab-block vocab-list vocab-weak-list"><h3>总记不住的词 <small>按错误率排序</small></h3><ul>${rows}</ul></section>`
+    : `<p class="vocab-loading">强化清单还是空的。复习时忘记、随时练没想起来、拼错，累计 ${WEAK_MIN_ERRORS} 次的词会自动加进来；也可以在卡片背面点“☆ 加入强化清单”。</p>`}
+      </div>`;
+    if (scroll) panel.querySelector(".vocab-body").scrollTop = scroll;
+    if (!gloss) loadGloss().then(() => { if (panelOpen() && view === "weak") renderWeak(); }).catch(() => { /* 没有词性也能看清单 */ });
+  }
+
   function renderCramDone() {
     view = "finished";
-    const { total, missed: missedSet, right, mode, only, base } = session;
+    const { total, missed: missedSet, right, mode, only, base, graduated } = session;
     const missed = [...missedSet];
     const spell = mode === "spell";
     const src = base.src;
     session = null;
+    clearDrillSession();
     saveMissed(missed, mode);
     const more = src === "today" ? drillPool("today", "").length : Math.min(DRILL_BATCH, drillPool(src, base.cat).length);
     const title = only ? `没想起来的 ${total} 词又${spell ? "拼" : "过"}了一遍`
-      : src === "today" ? `今天的 ${total} 词又${spell ? "拼" : "过"}了一遍` : `这一组 ${total} 词${spell ? "拼" : "练"}完了`;
-    const again = src === "today" ? `今天的 ${more} 词再来一遍` : only ? `回到${DRILL_SOURCES[src]}，练下一组` : `接着练下一组 · ${more} 词`;
+      : src === "today" ? `今天的 ${total} 词又${spell ? "拼" : "过"}了一遍`
+      : src === "weak" ? `强化完一轮 · ${total} 词` : `这一组 ${total} 词${spell ? "拼" : "练"}完了`;
+    const again = src === "today" ? `今天的 ${more} 词再来一遍` : src === "weak" ? `再强化一轮 · ${more} 词` : only ? `回到${DRILL_SOURCES[src]}，练下一组` : `接着练下一组 · ${more} 词`;
+    const backAct = src === "today" ? "list" : src === "weak" ? "weak" : "home";
+    const backLabel = src === "today" ? "返回今日清单" : src === "weak" ? "返回强化清单" : "返回";
     panel.innerHTML = `${headerHtml()}
       <div class="vocab-body vocab-finished">
         <p class="vocab-finished-mark" aria-hidden="true">${missed.length ? "👍" : "🎉"}</p>
         <h3>${title}</h3>
         <p>${spell ? `一次拼对 <b>${right}</b> 个。` : ""}${missed.length ? `${spell ? "拼错或用了提示" : "没马上想起来"}的 <b>${missed.length}</b> 个：<span lang="en">${missed.map(esc).join("、")}</span>` : spell ? "全部一次拼对。" : only ? "这些词这次全部想起来了。" : "这一遍全部记住了。"}</p>
+        ${graduated.length ? `<p class="vocab-graduated">🎓 连续 ${WEAK_GRAD_DAYS} 天都记住，移出强化清单：<span lang="en">${graduated.map(esc).join("、")}</span></p>` : ""}
         ${missed.length ? missedButtons(missed, mode) : ""}
         ${more ? `<button class="vocab-secondary" data-act="drill-again" type="button">${again}</button>` : ""}
-        <button class="vocab-${missed.length || more ? "link vocab-finished-back" : "primary"}" data-act="${src === "today" ? "list" : "home"}" type="button">${src === "today" ? "返回今日清单" : "返回"}</button>
+        <button class="vocab-${missed.length || more ? "link vocab-finished-back" : "primary"}" data-act="${backAct}" type="button">${backLabel}</button>
       </div>`;
     lastDrill = { src, mode: base.mode, cat: base.cat, missed, missedMode: mode };
     if (dirty) cloudSync();
@@ -1222,7 +1577,9 @@
 
   // 返回上一层：重温中回到今日清单，其余回到首页
   function leaveView() {
-    if (view === "study" && session && session.cram && session.src === "today") return renderList();
+    noteEditing = null;
+    if (view === "study" && session && session.cram && session.base.src === "today") { session = null; return renderList(); }
+    if (view === "study" && session && session.cram && session.base.src === "weak") { session = null; return renderWeak(); }
     session = null;
     renderHome();
     if (dirty) cloudSync();
@@ -1238,6 +1595,14 @@
     else if (act === "extra") { logEntry(today())[L_EXTRA] += EXTRA_BATCH; saveState(); buildSession(); renderStudy(); }
     else if (act === "home") leaveView();
     else if (act === "list") renderList();
+    else if (act === "weak") renderWeak();
+    else if (act === "drill-weak") startDrill("weak", target.dataset.value === "spell" ? "spell" : "recall", "");
+    else if (act === "weak-remove") { toggleWeak(target.dataset.value); renderWeak(); }
+    else if (act === "weak-toggle") { toggleWeak(target.dataset.value); if (view === "study") renderStudy(); }
+    else if (act === "note-edit") { noteEditing = target.dataset.value; renderStudy(); }
+    else if (act === "note-cancel") { noteEditing = null; renderStudy(); }
+    else if (act === "resume") resumeDrill();
+    else if (act === "resume-drop") { clearDrillSession(); if (view === "list") renderList(); else if (view === "weak") renderWeak(); else renderHome(); }
     else if (act === "cram") startDrill("today", "recall", "");
     else if (act === "cram-spell") startDrill("today", "spell", "");
     else if (act === "drill") startDrill();
@@ -1277,12 +1642,18 @@
   function onPanelSubmit(event) {
     event.preventDefault();
     if (event.target.dataset.act === "spell-form") checkSpelling();
+    else if (event.target.dataset.act === "note-form" && noteEditing) { saveNote(noteEditing, panel.querySelector("#vocabNoteInput").value); renderStudy(); }
   }
 
   document.addEventListener("keydown", (event) => {
     if (!panelOpen() || event.ctrlKey || event.metaKey || event.altKey) return;
+    // 写助记时：Esc 取消，其余按键留给输入框
+    if (event.target.tagName === "TEXTAREA") {
+      if (event.key === "Escape" && noteEditing) { noteEditing = null; renderStudy(); }
+      return;
+    }
     if (event.key === "Escape") {
-      if (view === "study" || view === "list") leaveView(); else closePanel();
+      if (view === "study" || view === "list" || view === "weak") leaveView(); else closePanel();
       return;
     }
     if (view !== "study" || !session || !session.cur) return;

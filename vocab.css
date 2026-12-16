@@ -194,3 +194,25 @@
 .vocab-today .vocab-missed { margin: 12px 0 0; background: rgba(255,255,255,.7); }
 .vocab-missed p { margin: 0 0 10px; color: #6f635e; font-size: 12px; line-height: 1.6; }
 .vocab-cram-actions.compact .vocab-primary, .vocab-cram-actions.compact .vocab-secondary { min-height: 42px; font-size: 13px; }
+
+/* 接着上次练 */
+.vocab-resume { margin-top: 12px; padding: 12px; border: 1px dashed #f1b2a6; border-radius: 14px; background: rgba(255,255,255,.75); }
+.vocab-resume p { margin: 0 0 10px; color: #6f635e; font-size: 12px; line-height: 1.6; }
+
+/* 卡片背面：强化清单、助记、易混词 */
+.vocab-card-tools { display: flex; flex-wrap: wrap; gap: 4px 18px; justify-content: center; margin-top: 12px; }
+.vocab-card-tools .vocab-link { color: #a2958f; font-weight: 600; }
+.vocab-card-tools .vocab-link.on { color: #c2793a; }
+.vocab-note { width: 100%; margin: 14px 0 0; padding: 9px 12px; border-radius: 12px; background: #fff8df; color: #6f5a1f; font-size: 14px; line-height: 1.6; text-align: left; overflow-wrap: anywhere; }
+.vocab-note b { margin-right: 8px; color: #94690f; font-size: 12px; }
+.vocab-note-form { width: 100%; margin-top: 14px; }
+.vocab-note-form textarea { width: 100%; padding: 9px 12px; border: 2px solid #f1dca3; border-radius: 12px; background: #fffdf5; font: inherit; font-size: 14px; line-height: 1.6; resize: vertical; }
+.vocab-note-form textarea:focus { border-color: #e0b84f; outline: none; }
+.vocab-note-form div { display: flex; gap: 14px; justify-content: flex-end; }
+.vocab-confusable button { border-color: #f1dca3; background: #fffdf5; }
+
+/* 强化清单 */
+.vocab-weak-list li small { grid-column: 1 / -1; color: #a2958f; font-size: 11px; }
+.vocab-weak-list li .vocab-weak-note { grid-column: 1 / -1; color: #94690f; font-size: 12px; }
+.vocab-weak-list li em button.vocab-weak-remove { padding: 3px 9px; border: 1px solid var(--line); border-radius: 8px; color: #a2958f; font-size: 12px; }
+.vocab-graduated { color: #33795a !important; font-size: 13px !important; }

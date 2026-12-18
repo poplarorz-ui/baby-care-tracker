@@ -25,7 +25,8 @@
   let data = loadCache();
   let busy = false;
   let message = "";
-  let selected = ""; // 点了哪一项：先选中，再在下面确认打卡或取消打卡
+  let selected = "";
+  let weightOpen = false; // 记体重的输入框开没开 // 点了哪一项：先选中，再在下面确认打卡或取消打卡
 
   const el = (id) => document.getElementById(id);
   const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -163,6 +164,48 @@
     }
   }
 
+  async function saveBody(weight, waist) {
+    if (busy || !config()) return;
+    busy = true;
+    message = "正在保存…";
+    render();
+    try {
+      const day = dayText(new Date());
+      const entry = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 12)}`, day, source: "网页" };
+      if (weight) entry.weight = weight;
+      if (waist) entry.waist = waist;
+      await updateCloud((payload) => { payload.body.push(entry); });
+      weightOpen = false;
+      message = `已记：${weight ? `体重 ${weight} kg` : ""}${waist ? ` 腰围 ${waist} cm` : ""}`;
+    } catch (error) {
+      message = `保存失败：${typeof cloudErrorMessage === "function" ? cloudErrorMessage(error) : error.message}`;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function undoBody() {
+    const today = dayText(new Date());
+    const last = bodyList().filter((b) => b.day === today && (b.weight || b.waist)).pop();
+    if (!last || !last.id || busy) return;
+    busy = true;
+    message = "正在撤销…";
+    render();
+    try {
+      await updateCloud((payload) => {
+        payload.body = payload.body.filter((b) => b.id !== last.id);
+        payload.deleted[last.id] = Date.now();
+      });
+      message = "已撤销今天这条体重记录";
+    } catch (error) {
+      message = `撤销失败：${typeof cloudErrorMessage === "function" ? cloudErrorMessage(error) : error.message}`;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
   async function removeRecord(id) {
     const record = records().find((r) => r.id === id);
     if (!record || busy) return;
@@ -248,8 +291,13 @@
     return map;
   }
 
+  function bodyList() {
+    const deleted = (data && data.deleted) || {};
+    return ((data && data.body) || []).filter((b) => b && !(b.id && deleted[b.id]));
+  }
+
   function latestWeight() {
-    const list = ((data && data.body) || []).filter((b) => b && b.weight).sort((a, b) => a.day.localeCompare(b.day));
+    const list = bodyList().filter((b) => b.weight).sort((a, b) => a.day.localeCompare(b.day));
     return list.length ? list[list.length - 1] : null;
   }
 
@@ -288,8 +336,10 @@
       if (!state && it.time !== "全天" && it.kind && it.time <= hm) state = "due";
       else if (!state && it.time !== "全天" && it.time > hm && !nextMarked) { state = "next"; nextMarked = true; }
       const mark = state === "done" ? "✓" : state === "due" ? "该做了" : state === "next" ? "下一项" : "";
-      const body = it.detail
-        ? `<details><summary>${esc(it.what)}</summary><p>${esc(it.detail)}</p></details>`
+      const moves = Array.isArray(it.moves) && it.moves.length
+        ? `<ol class="fitness-moves">${it.moves.map(moveHtml).join("")}</ol>` : "";
+      const body = it.detail || moves
+        ? `<details><summary>${esc(it.what)}</summary>${it.detail ? `<p>${esc(it.detail)}</p>` : ""}${moves}</details>`
         : `<span>${esc(it.what)}</span>`;
       return { state, html: `<li class="${state}"><time>${esc(it.time)}</time><div>${body}</div>${mark ? `<em>${mark}</em>` : ""}</li>` };
     });
@@ -297,7 +347,24 @@
     const lastDue = rows.map((r) => r.state).lastIndexOf("due");
     const html = rows.map((r, i) => (r.state === "due" && i !== lastDue
       ? r.html.replace('class="due"', 'class="missed"').replace("<em>该做了</em>", "<em>错过</em>") : r.html)).join("");
-    return `<p class="fitness-plan-tip">今天的安排（点一项看动作和组数）</p><ul class="fitness-schedule">${html}</ul>`;
+    const tips = (data && data.plan && data.plan.principles) || [];
+    return `<p class="fitness-plan-tip">今天的安排（点一项看动作和组数，点动作看怎么做）</p><ul class="fitness-schedule">${html}</ul>
+      ${tips.length ? `<details class="fitness-principles"><summary>所有动作通用的发力原则</summary><ul>${tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}`;
+  }
+
+  // 动作指南：管家把方案里的“动作标准教程”同步到私有仓库（plan.guides），这里按动作名匹配
+  function findGuide(text) {
+    const t = String(text || "").replace(/\s/g, "");
+    const list = (data && data.plan && data.plan.guides) || [];
+    return list.find((g) => (g.keys || []).some((k) => t.includes(String(k).replace(/\s/g, ""))) || t.includes(String(g.name).replace(/\s/g, ""))) || null;
+  }
+
+  function moveHtml(move) {
+    const g = findGuide(move);
+    if (!g) return `<li>${esc(move)}</li>`;
+    const rows = [["做法", g.how], ["降阶", g.easier], ["感受", g.feel], ["常见错误", g.wrong], ["发力", g.force], ["呼吸", g.breath], ["注意", g.note]]
+      .filter(([, v]) => v).map(([k, v]) => `<dt${k === "常见错误" ? ' class="warn"' : ""}>${k}</dt><dd>${esc(v)}</dd>`).join("");
+    return `<li><details class="fitness-guide"><summary>${esc(move)}</summary><div><p class="guide-tag">${esc(g.name)}${g.tag ? ` · ${esc(g.tag)}` : ""}</p><dl>${rows}</dl></div></details></li>`;
   }
 
   function render() {
@@ -351,6 +418,7 @@
     }).join("");
 
     const weight = latestWeight();
+    const todayBody = bodyList().filter((b) => b.day === today && (b.weight || b.waist)).pop();
     const heightM = Number(data && data.plan && data.plan.heightCm) / 100;
     const bmi = weight && heightM > 0 ? Number(weight.weight) / (heightM * heightM) : 0;
     const week = planWeek(now);
@@ -387,6 +455,12 @@
         <span>微运动达标 <b>${microOkDays}/${workdaysSoFar}</b> 天<small>每天至少 ${minLine.micro_per_day} 次</small></span>
         <span>体重指数 <b>${bmi ? bmi.toFixed(1) : "--"}</b>${bmi ? `<i class="bmi-tag ${bmi < 18.5 ? "low" : bmi < 24 ? "ok" : bmi < 28 ? "high" : "over"}">${bmi < 18.5 ? "偏瘦" : bmi < 24 ? "正常" : bmi < 28 ? "偏胖" : "肥胖"}</i>` : ""}<small>${weight ? `${esc(weight.weight)} kg（${esc(weight.day.slice(5))}）· 正常 18.5～23.9` : "跟嘟嘟说“今天体重多少”"}</small></span>
       </div>
+      ${weightOpen ? `<form class="fitness-weight" id="fitnessWeightForm">
+        <label>体重 <input name="weight" type="number" inputmode="decimal" step="0.1" min="30" max="200" required placeholder="例如 81.5"> kg</label>
+        <label>腰围 <input name="waist" type="number" inputmode="decimal" step="0.5" min="40" max="200" placeholder="可选"> cm</label>
+        <button type="submit" class="ok"${busy ? " disabled" : ""}>保存</button><button type="button" data-weight="close">算了</button>
+        <small>早上起床、上完厕所、空腹称最准；每周称 2～3 天看平均。</small></form>`
+        : `<p class="fitness-weight-row"><button type="button" data-weight="open">记体重</button>${todayBody ? `<span>今天记了 ${todayBody.weight ? `${esc(todayBody.weight)} kg` : ""}${todayBody.waist ? ` 腰围 ${esc(todayBody.waist)} cm` : ""}</span><button type="button" data-weight="undo"${busy ? " disabled" : ""}>撤销</button>` : ""}</p>`}
       <p class="fitness-foot">● 工间微运动　<b class="tag strength">A</b><b class="tag strength">B</b> 力量训练　<b class="tag cardio">走</b> 快走 / 户外有氧
         <button type="button" id="fitnessRefresh"${busy ? " disabled" : ""}>刷新</button></p>`;
   }
@@ -401,6 +475,7 @@
 
   function close() {
     selected = "";
+    weightOpen = false;
     el("fitnessModalBackdrop").hidden = true;
     document.body.style.overflow = "";
   }
@@ -411,6 +486,15 @@
   el("fitnessModalClose").addEventListener("click", close);
   backdrop.addEventListener("click", (event) => { if (event.target === event.currentTarget) close(); });
   document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !backdrop.hidden) close(); });
+  el("fitnessContent").addEventListener("submit", (event) => {
+    if (event.target.id !== "fitnessWeightForm") return;
+    event.preventDefault();
+    const form = new FormData(event.target);
+    const weight = Math.round(Number(form.get("weight")) * 10) / 10;
+    const waist = Math.round(Number(form.get("waist")) * 10) / 10;
+    if (!(weight >= 30 && weight <= 200)) { message = "体重要在 30 到 200 kg 之间"; render(); return; }
+    saveBody(weight, waist >= 40 && waist <= 200 ? waist : 0);
+  });
   el("fitnessContent").addEventListener("click", (event) => {
     const kindButton = event.target.closest("[data-kind]");
     if (kindButton) { selected = selected === kindButton.dataset.kind ? "" : kindButton.dataset.kind; message = ""; render(); return; }
@@ -420,6 +504,14 @@
       if (action === "in") checkIn(selected);
       else if (action === "cancel") cancelLatest(selected);
       else { selected = ""; render(); }
+      return;
+    }
+    const weightButton = event.target.closest("[data-weight]");
+    if (weightButton) {
+      const action = weightButton.dataset.weight;
+      if (action === "open") { weightOpen = true; message = ""; render(); el("fitnessContent").querySelector("#fitnessWeightForm input")?.focus(); }
+      else if (action === "close") { weightOpen = false; render(); }
+      else if (action === "undo") undoBody();
       return;
     }
     const deleteButton = event.target.closest("[data-delete]");

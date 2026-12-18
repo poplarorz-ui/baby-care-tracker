@@ -16,7 +16,9 @@
     { kind: "力量B", icon: "🏋️", label: "力量 B", sub: "约 35 分钟" },
     { kind: "快走", icon: "👟", label: "快走", sub: "30 分钟" },
     { kind: "户外有氧", icon: "🌳", label: "户外有氧", sub: "40 分钟" },
+    { kind: "喝水", icon: "💧", label: "喝水", sub: "" },
   ];
+  const WATER = "喝水";
   const STRENGTH = ["力量A", "力量B"];
   const CARDIO = ["快走", "户外有氧"];
 
@@ -125,8 +127,9 @@
     try {
       const at = nowText();
       const record = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 12)}`, day: at.slice(0, 10), at, kind, note: "", source: "网页" };
+      if (kind === WATER) record.ml = cupMl();
       await updateCloud((payload) => { payload.records.push(record); });
-      message = `已打卡：${kind}`;
+      message = kind === WATER ? `已记：喝水 ${record.ml} 毫升` : `已打卡：${kind}`;
     } catch (error) {
       message = `打卡失败：${typeof cloudErrorMessage === "function" ? cloudErrorMessage(error) : error.message}`;
     } finally {
@@ -160,6 +163,20 @@
     const deleted = (data && data.deleted) || {};
     return ((data && data.records) || []).filter((r) => r && r.id && r.kind && r.at && !deleted[r.id]);
   }
+
+  function cupMl() {
+    return Number(data && data.plan && data.plan.cupMl) || 250;
+  }
+
+  function waterTarget() {
+    return Number(data && data.plan && data.plan.waterTarget) || 2000;
+  }
+
+  function waterOn(day) {
+    return records().filter((r) => r.day === day && r.kind === WATER).reduce((sum, r) => sum + (Number(r.ml) || 0), 0);
+  }
+
+  const liters = (ml) => (ml < 1000 ? `${ml}ml` : `${(ml / 1000).toFixed(2).replace(/0$/, "").replace(/\.0$/, "")}L`);
 
   function nextStrength() {
     const last = records().filter((r) => STRENGTH.includes(r.kind)).sort((a, b) => a.at.localeCompare(b.at)).pop();
@@ -224,7 +241,8 @@
     const todays = records().filter((r) => r.day === today);
     const micro = todays.filter((r) => r.kind.startsWith("微运动")).length;
     const main = todays.some((r) => STRENGTH.includes(r.kind) || CARDIO.includes(r.kind));
-    hint.textContent = data ? `今天微运动 ${micro} 次${main ? " · 已练" : ""}` : "点开查看";
+    const water = waterOn(today);
+    hint.textContent = data ? `微运动 ${micro} 次${main ? " · 已练" : ""}${water ? ` · 水 ${liters(water)}` : ""}` : "点开查看";
     badge.hidden = !(data && data.work && data.work.on);
     badge.textContent = "上班";
   }
@@ -243,6 +261,7 @@
     const todays = all.filter((r) => r.day === today).sort((a, b) => a.at.localeCompare(b.at));
     const plan = todayPlan(now);
     const count = (kind) => todays.filter((r) => r.kind === kind).length;
+    const waterToday = waterOn(today);
     const work = data && data.work && data.work.on
       ? `<p class="fitness-work">🟢 上班模式中 · ${esc((data.work.since || "").slice(11))} 开始${data.work.next ? ` · 下次提醒 ${esc(data.work.next.slice(11))}` : ""}</p>`
       : "";
@@ -273,6 +292,7 @@
         <small>周${WEEKDAYS[i]}</small><strong>${d.getDate()}</strong>
         <span class="dots">${"●".repeat(Math.min(micro, 4)) || "<i>·</i>"}</span>
         <span class="tags">${tags}</span>
+        ${waterOn(key) ? `<em class="water">💧${liters(waterOn(key))}</em>` : ""}
         ${steps[key] ? `<em>${steps[key]} 步</em>` : ""}
       </div>`;
     }).join("");
@@ -287,15 +307,16 @@
       </div>
       <div class="fitness-kinds">
         ${KINDS.map((k) => `<button type="button" data-kind="${k.kind}"${busy ? " disabled" : ""}${k.kind === plan.kind ? ' class="suggested"' : ""}>
-          <span>${k.icon}</span><strong>${k.label}</strong><small>${k.sub}</small>${count(k.kind) ? `<b>${count(k.kind)}</b>` : ""}
+          <span>${k.icon}</span><strong>${k.label}</strong><small>${k.kind === WATER ? `一杯 ${cupMl()} 毫升` : k.sub}</small>${count(k.kind) ? `<b>${count(k.kind)}</b>` : ""}
         </button>`).join("")}
       </div>
       <p class="fitness-message" role="status">${esc(message)}</p>
       <h3>今天的记录</h3>
-      ${todays.length ? `<ul class="fitness-list">${todays.map((r) => `<li><time>${esc(r.at.slice(11))}</time><span>${esc(r.kind)}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span><em>${r.source === "网页" ? "网页" : "管家"}</em><button type="button" data-delete="${esc(r.id)}" aria-label="删除">×</button></li>`).join("")}</ul>` : `<p class="fitness-empty">今天还没有记录。点上面的按钮打卡，或者跟管家说“做完了”。</p>`}
+      ${todays.length ? `<ul class="fitness-list">${todays.map((r) => `<li><time>${esc(r.at.slice(11))}</time><span>${esc(r.kind)}${r.ml ? ` ${esc(r.ml)} 毫升` : ""}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span><em>${r.source === "网页" ? "网页" : "管家"}</em><button type="button" data-delete="${esc(r.id)}" aria-label="删除">×</button></li>`).join("")}</ul>` : `<p class="fitness-empty">今天还没有记录。点上面的按钮打卡，或者跟管家说“做完了”“喝水了”。</p>`}
       <h3>本周</h3>
       <div class="fitness-week">${cells}</div>
       <div class="fitness-summary">
+        <span>今天喝水 <b>${waterToday}</b> 毫升<small>目标 ${waterTarget()} 毫升</small></span>
         <span>力量训练 <b>${strengthWeek}</b> 次<small>最低 ${minLine.strength_per_week} 次</small></span>
         <span>微运动达标 <b>${microOkDays}/${workdaysSoFar}</b> 天<small>每天至少 ${minLine.micro_per_day} 次</small></span>
         <span>最新体重 <b>${weight ? `${weight.weight}` : "--"}</b> kg<small>${weight ? esc(weight.day.slice(5)) : "跟管家说“记体重”"}</small></span>

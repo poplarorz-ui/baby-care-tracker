@@ -25,6 +25,7 @@
   let data = loadCache();
   let busy = false;
   let message = "";
+  let selected = ""; // 点了哪一项：先选中，再在下面确认打卡或取消打卡
 
   const el = (id) => document.getElementById(id);
   const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -129,9 +130,33 @@
       const record = { id: `${Date.now()}-${Math.random().toString(16).slice(2, 12)}`, day: at.slice(0, 10), at, kind, note: "", source: "网页" };
       if (kind === WATER) record.ml = cupMl();
       await updateCloud((payload) => { payload.records.push(record); });
-      message = kind === WATER ? `已记：喝水 ${record.ml} 毫升` : `已打卡：${kind}`;
+      message = kind === WATER ? `已打卡：喝水 ${record.ml} 毫升` : `已打卡：${kind}`;
+      selected = "";
     } catch (error) {
       message = `打卡失败：${typeof cloudErrorMessage === "function" ? cloudErrorMessage(error) : error.message}`;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  // 取消打卡：撤掉今天这一项最近的一次（不再弹窗，按钮上已经写清楚撤哪一次）
+  async function cancelLatest(kind) {
+    const today = dayText(new Date());
+    const last = records().filter((r) => r.day === today && r.kind === kind).sort((a, b) => a.at.localeCompare(b.at)).pop();
+    if (!last || busy) return;
+    busy = true;
+    message = "正在取消…";
+    render();
+    try {
+      await updateCloud((payload) => {
+        payload.records = payload.records.filter((r) => r.id !== last.id);
+        payload.deleted[last.id] = Date.now();
+      });
+      message = `已取消 ${last.at.slice(11)} 的${kind}打卡`;
+      selected = "";
+    } catch (error) {
+      message = `取消失败：${typeof cloudErrorMessage === "function" ? cloudErrorMessage(error) : error.message}`;
     } finally {
       busy = false;
       render();
@@ -247,6 +272,34 @@
     badge.textContent = "上班";
   }
 
+  // 今天的推荐安排：几点做什么、做几组；做过的打勾，到点没做的标“该做了”
+  function scheduleHtml(schedule, todays, now) {
+    const seen = {};
+    const hm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    let nextMarked = false;
+    const rows = schedule.items.map((it) => {
+      let state = "";
+      if (it.kind === WATER) {
+        state = waterOn(schedule.date) >= waterTarget() ? "done" : "";
+      } else if (it.kind) {
+        seen[it.kind] = (seen[it.kind] || 0) + 1;
+        if (todays.filter((r) => r.kind === it.kind).length >= seen[it.kind]) state = "done";
+      }
+      if (!state && it.time !== "全天" && it.kind && it.time <= hm) state = "due";
+      else if (!state && it.time !== "全天" && it.time > hm && !nextMarked) { state = "next"; nextMarked = true; }
+      const mark = state === "done" ? "✓" : state === "due" ? "该做了" : state === "next" ? "下一项" : "";
+      const body = it.detail
+        ? `<details><summary>${esc(it.what)}</summary><p>${esc(it.detail)}</p></details>`
+        : `<span>${esc(it.what)}</span>`;
+      return { state, html: `<li class="${state}"><time>${esc(it.time)}</time><div>${body}</div>${mark ? `<em>${mark}</em>` : ""}</li>` };
+    });
+    // 过了时间没做的：只有最近的一项说“该做了”，更早的说“错过”
+    const lastDue = rows.map((r) => r.state).lastIndexOf("due");
+    const html = rows.map((r, i) => (r.state === "due" && i !== lastDue
+      ? r.html.replace('class="due"', 'class="missed"').replace("<em>该做了</em>", "<em>错过</em>") : r.html)).join("");
+    return `<p class="fitness-plan-tip">今天的安排（点一项看动作和组数）</p><ul class="fitness-schedule">${html}</ul>`;
+  }
+
   function render() {
     renderEntry();
     const box = el("fitnessContent");
@@ -298,28 +351,41 @@
     }).join("");
 
     const weight = latestWeight();
+    const heightM = Number(data && data.plan && data.plan.heightCm) / 100;
+    const bmi = weight && heightM > 0 ? Number(weight.weight) / (heightM * heightM) : 0;
     const week = planWeek(now);
+    // 管家每天把"今天几点做什么"写进云端（plan.today / plan.tomorrow），日期对得上才显示
+    const schedule = [data && data.plan && data.plan.today, data && data.plan && data.plan.tomorrow].find((x) => x && x.date === today);
     box.innerHTML = `
       ${work}
       <div class="fitness-today">
         <div><small>今天 · 星期${WEEKDAYS[weekdayIndex(now)]}${week ? ` · ${esc(week)}` : ""}</small><strong>${esc(plan.title)}</strong></div>
-        ${plan.items.length ? `<ol>${plan.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
+        ${schedule ? scheduleHtml(schedule, todays, now) : plan.items.length ? `<ol>${plan.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
       </div>
       <div class="fitness-kinds">
-        ${KINDS.map((k) => `<button type="button" data-kind="${k.kind}"${busy ? " disabled" : ""}${k.kind === plan.kind ? ' class="suggested"' : ""}>
-          <span>${k.icon}</span><strong>${k.label}</strong><small>${k.kind === WATER ? `一杯 ${cupMl()} 毫升` : k.sub}</small>${count(k.kind) ? `<b>${count(k.kind)}</b>` : ""}
+        ${KINDS.map((k) => `<button type="button" data-kind="${k.kind}" aria-pressed="${selected === k.kind}" class="${[k.kind === plan.kind ? "suggested" : "", count(k.kind) ? "done" : "", selected === k.kind ? "selected" : ""].join(" ").trim()}">
+          <span>${k.icon}</span><strong>${k.label}</strong><small>${k.kind === WATER ? (waterToday ? `${waterToday} 毫升` : "还没喝") : count(k.kind) ? `${count(k.kind)} 次` : k.sub}</small>
         </button>`).join("")}
       </div>
-      <p class="fitness-message" role="status">${esc(message)}</p>
+      ${selected ? (() => {
+        const k = KINDS.find((x) => x.kind === selected);
+        const last = todays.filter((r) => r.kind === selected).pop();
+        const label = selected === WATER ? `喝水 ${cupMl()} 毫升` : k.label;
+        return `<div class="fitness-confirm"><span>${k.icon} ${esc(label)}</span>
+          <button type="button" class="ok" data-confirm="in"${busy ? " disabled" : ""}>打卡</button>
+          ${last ? `<button type="button" class="undo" data-confirm="cancel"${busy ? " disabled" : ""}>取消打卡 ${esc(last.at.slice(11))}</button>` : ""}
+          <button type="button" class="no" data-confirm="close">算了</button></div>`;
+      })() : ""}
+      <p class="fitness-message" role="status">${esc(message) || "点一项再确认打卡；也可以跟嘟嘟说“做完了”“喝水了”。"}</p>
       <h3>今天的记录</h3>
-      ${todays.length ? `<ul class="fitness-list">${todays.map((r) => `<li><time>${esc(r.at.slice(11))}</time><span>${esc(r.kind)}${r.ml ? ` ${esc(r.ml)} 毫升` : ""}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span><em>${r.source === "网页" ? "网页" : "管家"}</em><button type="button" data-delete="${esc(r.id)}" aria-label="删除">×</button></li>`).join("")}</ul>` : `<p class="fitness-empty">今天还没有记录。点上面的按钮打卡，或者跟管家说“做完了”“喝水了”。</p>`}
+      ${todays.length ? `<ul class="fitness-list">${todays.map((r) => `<li><time>${esc(r.at.slice(11))}</time><span>${esc(r.kind)}${r.ml ? ` ${esc(r.ml)} 毫升` : ""}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span><em>${r.source === "网页" ? "网页" : "管家"}</em><button type="button" data-delete="${esc(r.id)}" aria-label="删除">×</button></li>`).join("")}</ul>` : `<p class="fitness-empty">今天还没有记录。</p>`}
       <h3>本周</h3>
       <div class="fitness-week">${cells}</div>
       <div class="fitness-summary">
         <span>今天喝水 <b>${waterToday}</b> 毫升<small>目标 ${waterTarget()} 毫升</small></span>
         <span>力量训练 <b>${strengthWeek}</b> 次<small>最低 ${minLine.strength_per_week} 次</small></span>
         <span>微运动达标 <b>${microOkDays}/${workdaysSoFar}</b> 天<small>每天至少 ${minLine.micro_per_day} 次</small></span>
-        <span>最新体重 <b>${weight ? `${weight.weight}` : "--"}</b> kg<small>${weight ? esc(weight.day.slice(5)) : "跟管家说“记体重”"}</small></span>
+        <span>体重指数 <b>${bmi ? bmi.toFixed(1) : "--"}</b>${bmi ? `<i class="bmi-tag ${bmi < 18.5 ? "low" : bmi < 24 ? "ok" : bmi < 28 ? "high" : "over"}">${bmi < 18.5 ? "偏瘦" : bmi < 24 ? "正常" : bmi < 28 ? "偏胖" : "肥胖"}</i>` : ""}<small>${weight ? `${esc(weight.weight)} kg（${esc(weight.day.slice(5))}）· 正常 18.5～23.9` : "跟嘟嘟说“今天体重多少”"}</small></span>
       </div>
       <p class="fitness-foot">● 工间微运动　<b class="tag strength">A</b><b class="tag strength">B</b> 力量训练　<b class="tag cardio">走</b> 快走 / 户外有氧
         <button type="button" id="fitnessRefresh"${busy ? " disabled" : ""}>刷新</button></p>`;
@@ -334,6 +400,7 @@
   }
 
   function close() {
+    selected = "";
     el("fitnessModalBackdrop").hidden = true;
     document.body.style.overflow = "";
   }
@@ -346,7 +413,15 @@
   document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !backdrop.hidden) close(); });
   el("fitnessContent").addEventListener("click", (event) => {
     const kindButton = event.target.closest("[data-kind]");
-    if (kindButton) { checkIn(kindButton.dataset.kind); return; }
+    if (kindButton) { selected = selected === kindButton.dataset.kind ? "" : kindButton.dataset.kind; message = ""; render(); return; }
+    const confirmButton = event.target.closest("[data-confirm]");
+    if (confirmButton) {
+      const action = confirmButton.dataset.confirm;
+      if (action === "in") checkIn(selected);
+      else if (action === "cancel") cancelLatest(selected);
+      else { selected = ""; render(); }
+      return;
+    }
     const deleteButton = event.target.closest("[data-delete]");
     if (deleteButton) { removeRecord(deleteButton.dataset.delete); return; }
     if (event.target.closest("#fitnessRefresh")) refresh();

@@ -87,3 +87,13 @@
 - 进度保存在浏览器（`kaoyan-vocab-progress-v1`），不包含在“导出备份”里；开启 GitHub 云同步后会另存为私有仓库中的 `vocab-progress.json`，多设备自动合并
 
 词库数据来自 [exam-data/NETEMVocabulary](https://github.com/exam-data/NETEMVocabulary)，按 CC BY-NC-SA 4.0 共享，仅供个人学习使用（`vocab-words.js`）。
+
+## 深色模式
+
+右上角的月亮 / 太阳按钮切换深色和浅色。没手动切过时跟随系统的深浅色设置；切过之后记在当前浏览器里（`baby-care-theme`），每台设备各自记。
+
+深色样式在 `theme.css`，由 `tools/build-theme.cjs` 根据 `styles.css`、`vocab.css`、`fitness.css` 里的颜色自动换算生成。改了这三份样式后重新生成：
+
+```powershell
+node tools/build-theme.cjs
+```

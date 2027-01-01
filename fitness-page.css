@@ -64,6 +64,7 @@ html[data-theme="dark"] .sun { display: block; }
 .rings .micro { stroke: var(--ring-micro); }
 .rings .water { stroke: var(--ring-water); }
 .rings .track { opacity: .2; }
+.rings .track.free { opacity: .5; }
 .hero .rings .fill { animation: ring .9s cubic-bezier(.3,.8,.3,1); }
 @keyframes ring { from { stroke-dashoffset: var(--from); } }
 .goal-list { display: grid; gap: 2px; }

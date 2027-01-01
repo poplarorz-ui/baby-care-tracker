@@ -167,7 +167,7 @@
     return items.sort((a, b) => (a.time === "全天") - (b.time === "全天") || a.time.localeCompare(b.time));
   }
 
-  /* 三个圈（外到里）：训练、微运动、喝水。need 为假表示当天不要求，不影响“合上” */
+  /* 三个圈（外到里）：训练、微运动、喝水。need 为假表示当天不要求：没做也画成浅色的整圈，做 1 次就点亮 */
   function ringsOn(day) {
     const items = records().filter((r) => r.day === day);
     const date = parseDay(day);
@@ -175,9 +175,10 @@
     const main = items.filter(isMain);
     const micro = items.filter(isMicro).length;
     const water = core.waterOn(data, day);
+    const microNeed = weekdayIndex(date) < 5 && !isStartDay(day);
     return [
       { key: "train", ratio: main.length ? 1 : 0, need: Boolean(today.kind) },
-      { key: "micro", ratio: Math.min(1, micro / today.phase.micro), need: weekdayIndex(date) < 5 && !isStartDay(day) },
+      { key: "micro", ratio: Math.min(1, micro / (microNeed ? today.phase.micro : 1)), need: microNeed },
       { key: "water", ratio: Math.min(1, water / waterTarget()), need: true },
     ];
   }
@@ -186,11 +187,11 @@
   // from：上次画的进度，圈从那里长到现在的位置
   function ringsSvg(rings, width, gap, from) {
     const size = 100;
-    return `<svg class="rings" viewBox="0 0 ${size} ${size}" aria-hidden="true" style="stroke-width:${width}">${rings.map(({ key, ratio }, i) => {
+    return `<svg class="rings" viewBox="0 0 ${size} ${size}" aria-hidden="true" style="stroke-width:${width}">${rings.map(({ key, ratio, need }, i) => {
       const r = size / 2 - width / 2 - i * (width + gap);
       const length = 2 * Math.PI * r;
       const start = from ? `--from:${(length * (1 - from[i])).toFixed(1)};` : "";
-      return `<circle class="track ${key}" cx="50" cy="50" r="${r}"/>${ratio ? `<circle class="fill ${key}" cx="50" cy="50" r="${r}" stroke-dasharray="${length.toFixed(1)}" stroke-dashoffset="${(length * (1 - ratio)).toFixed(1)}" style="${start}"/>` : ""}`;
+      return `<circle class="track ${key}${need ? "" : " free"}" cx="50" cy="50" r="${r}"/>${ratio ? `<circle class="fill ${key}" cx="50" cy="50" r="${r}" stroke-dasharray="${length.toFixed(1)}" stroke-dashoffset="${(length * (1 - ratio)).toFixed(1)}" style="${start}"/>` : ""}`;
     }).join("")}</svg>`;
   }
 
@@ -234,10 +235,10 @@
       ? `<button class="go done" type="button" data-kind="${today.kind}">✓ ${esc(done.at.slice(11))} 已完成</button>`
       : `<button class="go" type="button" data-kind="${today.kind}">练完了，打卡</button>`;
     el("hero").innerHTML = `<p class="when">${now.getMonth() + 1} 月 ${now.getDate()} 日 星期${WEEKDAYS[weekdayIndex(now)]}${phase.number ? ` · 第 ${phase.number} 周 ${esc(phase.name)}` : ""}</p>
-      <h2>${esc(today.title)}</h2>${phase.tip ? `<p class="phase-tip">${esc(phase.tip)}</p>` : ""}${work}${journeyHtml(today.day)}${button}
-      <div class="goals">${ringsSvg(rings, 11, 2.5, shownRings)}<div class="goal-list">
-        ${goal("train", "训练", main.length ? "✓" : today.kind ? "还没练" : "休息", main.length ? esc([...new Set(main.map((r) => r.kind))].join("、")) : today.kind ? "练完合上" : "今天不用练", today.kind)}
-        ${goal("micro", "微运动", `${micro}/${microGoal}`, free ? "今天随意" : `至少 ${microGoal} 次`, micro % 2 ? "微运动B" : "微运动A")}
+      <h2>${esc(today.title)}</h2>${phase.tip && today.kind ? `<p class="phase-tip">${esc(phase.tip)}</p>` : ""}${work}${journeyHtml(today.day)}${button}
+      <div class="goals">${ringsSvg(rings, 7.5, 3.5, shownRings)}<div class="goal-list">
+        ${goal("train", "训练", main.length ? "✓" : today.kind ? "还没练" : "休息", main.length ? esc([...new Set(main.map((r) => r.kind))].join("、")) : today.kind ? "练完合上" : "今天不用练，算合上", today.kind)}
+        ${goal("micro", "微运动", free ? micro ? `${micro} 次` : "随意" : `${micro}/${microGoal}`, free ? micro ? "今天不要求，你还做了" : "算合上，做 1 次点亮" : `至少 ${microGoal} 次`, micro % 2 ? "微运动B" : "微运动A")}
         ${goal("water", "喝水", water, `目标 ${waterTarget()} 毫升`, WATER)}
       </div></div>${allClosed(today.day) ? '<p class="closed">今天的圈都合上了</p>' : ""}`;
     shownRings = rings.map((r) => r.ratio);

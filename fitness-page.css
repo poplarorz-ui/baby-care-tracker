@@ -4,6 +4,7 @@
   --green: #2b7d5c; --green-soft: #e0f1e8; --on-green: #fff;
   --strength: #c8622f; --strength-soft: #fbe9df; --cardio: #2b7fb0; --cardio-soft: #e1f0f8; --warn: #b4472f; --warn-soft: #fbe6e0;
   --hero: #1d4a39; --hero-ink: #f4faf6; --hero-soft: #b9d6c8; --hero-track: rgba(255,255,255,.16); --lime: #c9ec7c; --on-lime: #1c3415;
+  --ring-train: #d9652c; --ring-micro: #2f9469; --ring-water: #2f8fc9;
   color-scheme: light;
 }
 html[data-theme="dark"] {
@@ -11,6 +12,7 @@ html[data-theme="dark"] {
   --green: #6cc39d; --green-soft: #21392f; --on-green: #0e1f17;
   --strength: #e08a5b; --strength-soft: #3b271c; --cardio: #5aa9d6; --cardio-soft: #1b303d; --warn: #ef947d; --warn-soft: #3d231d;
   --hero: #1b3b2f; --hero-track: rgba(255,255,255,.13);
+  --ring-train: #f08a56; --ring-micro: #6cc39d; --ring-water: #5fb4e6;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -55,15 +57,25 @@ html[data-theme="dark"] .sun { display: block; }
 .hero .work { display: inline-block; margin-top: 10px; padding: 3px 11px; border-radius: 99px; background: var(--hero-track); font-size: 13px; }
 .hero .go { width: 100%; min-height: 54px; margin-top: 18px; border: 0; border-radius: 16px; color: var(--on-lime); background: var(--lime); font-size: 17px; font-weight: 800; }
 .hero .go.done { color: var(--hero-ink); background: var(--hero-track); }
-.goals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 20px; }
-.goal { display: grid; justify-items: center; text-align: center; }
-.ring { position: relative; display: grid; place-items: center; width: 78px; height: 78px; }
-.ring svg { position: absolute; inset: 0; transform: rotate(-90deg); stroke-width: 7; }
-.ring .track { stroke: var(--hero-track); }
-.ring .fill { stroke: var(--lime); transition: stroke-dashoffset .5s ease; }
-.ring b { font-size: 18px; }
-.goal strong { margin-top: 6px; font-size: 14px; }
-.goal small { color: var(--hero-soft); font-size: 12px; }
+.hero { --ring-train: #ff8a5c; --ring-micro: #c9ec7c; --ring-water: #6fcbf7; }
+.goals { display: grid; grid-template-columns: min(42%, 176px) minmax(0, 1fr); align-items: center; gap: clamp(12px, 4vw, 22px); margin-top: 20px; }
+.rings { display: block; width: 100%; transform: rotate(-90deg); }
+.rings .train { stroke: var(--ring-train); }
+.rings .micro { stroke: var(--ring-micro); }
+.rings .water { stroke: var(--ring-water); }
+.rings .track { opacity: .2; }
+.hero .rings .fill { animation: ring .9s cubic-bezier(.3,.8,.3,1); }
+@keyframes ring { from { stroke-dashoffset: var(--from); } }
+.goal-list { display: grid; gap: 2px; }
+.goal { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 0 8px; width: 100%; min-height: 52px; padding: 5px 0 5px 12px; border: 0; border-left: 4px solid; border-radius: 3px; background: none; text-align: left; }
+.goal.train { border-color: var(--ring-train); }
+.goal.micro { border-color: var(--ring-micro); }
+.goal.water { border-color: var(--ring-water); }
+.goal + .goal { margin-top: 6px; }
+.goal span, .goal b { white-space: nowrap; }
+.goal b { font-size: 18px; }
+.goal small { grid-column: 1 / -1; color: var(--hero-soft); font-size: 12px; }
+.closed { margin-top: 14px; color: var(--lime); font-weight: 700; text-align: center; }
 
 .journey { margin-top: 16px; }
 .journey p { display: flex; justify-content: space-between; gap: 10px; color: var(--hero-soft); font-size: 13px; }
@@ -171,8 +183,10 @@ details[open] > summary::after { margin-bottom: 0; transform: rotate(225deg); }
 .marks { display: flex; gap: 2px; min-height: 17px; }
 .mark { min-width: 17px; padding: 0 3px; border-radius: 5px; color: var(--strength); background: var(--strength-soft); font-size: 11px; font-weight: 700; line-height: 17px; text-align: center; }
 .mark.cardio { color: var(--cardio); background: var(--cardio-soft); }
-.dots { display: flex; gap: 2px; height: 5px; }
-.dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--green); }
+.days .rings { width: min(42px, 94%); margin: 1px 0 2px; }
+.key { width: 9px; height: 9px; border-radius: 50%; background: var(--ring-train); }
+.key.micro { background: var(--ring-micro); }
+.key.water { background: var(--ring-water); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; color: var(--muted); font-size: 12px; }
 .legend span { display: inline-flex; align-items: center; gap: 4px; }
 .week-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }

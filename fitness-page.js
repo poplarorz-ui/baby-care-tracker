@@ -47,6 +47,7 @@
   let sheet = null; // { type: "check", kind } 或 { type: "delete", list, id, title }
   let planDay = selectedDay; // 正在看哪天的安排
   let toastTimer = 0;
+  let shownRings = [0, 0, 0]; // 顶部圆环上次画到哪
   const openDetails = new Set(); // 重新渲染时保持展开
 
   const records = () => core.records(data);
@@ -166,10 +167,31 @@
     return items.sort((a, b) => (a.time === "全天") - (b.time === "全天") || a.time.localeCompare(b.time));
   }
 
-  function ring(ratio, value, label, sub) {
-    const length = 2 * Math.PI * 35;
-    const fill = Math.max(0, Math.min(1, ratio));
-    return `<div class="goal"><div class="ring"><svg viewBox="0 0 78 78" aria-hidden="true"><circle class="track" cx="39" cy="39" r="35"/>${fill ? `<circle class="fill" cx="39" cy="39" r="35" stroke-dasharray="${length}" stroke-dashoffset="${length * (1 - fill)}"/>` : ""}</svg><b class="num">${value}</b></div><strong>${label}</strong><small>${sub}</small></div>`;
+  /* 三个圈（外到里）：训练、微运动、喝水。need 为假表示当天不要求，不影响“合上” */
+  function ringsOn(day) {
+    const items = records().filter((r) => r.day === day);
+    const date = parseDay(day);
+    const today = planFor(date);
+    const main = items.filter(isMain);
+    const micro = items.filter(isMicro).length;
+    const water = core.waterOn(data, day);
+    return [
+      { key: "train", ratio: main.length ? 1 : 0, need: Boolean(today.kind) },
+      { key: "micro", ratio: Math.min(1, micro / today.phase.micro), need: weekdayIndex(date) < 5 && !isStartDay(day) },
+      { key: "water", ratio: Math.min(1, water / waterTarget()), need: true },
+    ];
+  }
+  const allClosed = (day) => ringsOn(day).every((r) => r.ratio >= 1 || !r.need);
+
+  // from：上次画的进度，圈从那里长到现在的位置
+  function ringsSvg(rings, width, gap, from) {
+    const size = 100;
+    return `<svg class="rings" viewBox="0 0 ${size} ${size}" aria-hidden="true" style="stroke-width:${width}">${rings.map(({ key, ratio }, i) => {
+      const r = size / 2 - width / 2 - i * (width + gap);
+      const length = 2 * Math.PI * r;
+      const start = from ? `--from:${(length * (1 - from[i])).toFixed(1)};` : "";
+      return `<circle class="track ${key}" cx="50" cy="50" r="${r}"/>${ratio ? `<circle class="fill ${key}" cx="50" cy="50" r="${r}" stroke-dasharray="${length.toFixed(1)}" stroke-dashoffset="${(length * (1 - ratio)).toFixed(1)}" style="${start}"/>` : ""}`;
+    }).join("")}</svg>`;
   }
 
   /* 三个月目标：管家的 GOAL 同步到 plan.goal，stages 按第几天结束算 */
@@ -206,16 +228,19 @@
     const main = todays.filter(isMain);
     const done = trainingDone(todays, today);
     const work = data?.work?.on ? `<p class="work">上班模式${data.work.next ? ` · 下次提醒 ${esc(String(data.work.next).slice(11))}` : ""}</p>` : "";
+    const rings = ringsOn(today.day);
+    const goal = (key, name, value, sub, kind) => `<${kind ? `button type="button" data-kind="${kind}"` : "div"} class="goal ${key}"><span>${name}</span><b class="num">${value}</b><small>${sub}</small></${kind ? "button" : "div"}>`;
     const button = !today.kind ? "" : done
       ? `<button class="go done" type="button" data-kind="${today.kind}">✓ ${esc(done.at.slice(11))} 已完成</button>`
       : `<button class="go" type="button" data-kind="${today.kind}">练完了，打卡</button>`;
     el("hero").innerHTML = `<p class="when">${now.getMonth() + 1} 月 ${now.getDate()} 日 星期${WEEKDAYS[weekdayIndex(now)]}${phase.number ? ` · 第 ${phase.number} 周 ${esc(phase.name)}` : ""}</p>
       <h2>${esc(today.title)}</h2>${phase.tip ? `<p class="phase-tip">${esc(phase.tip)}</p>` : ""}${work}${journeyHtml(today.day)}${button}
-      <div class="goals">
-        ${ring(main.length ? 1 : 0, main.length ? "✓" : today.kind ? "0" : "休", "训练", main.length ? esc(main.map((r) => r.kind).join("、")) : today.kind ? "还没练" : "今天休息")}
-        ${ring(micro / microGoal, micro, "微运动", free ? "今天随意" : `至少 ${microGoal} 次`)}
-        ${ring(water / waterTarget(), water, "喝水", `目标 ${waterTarget()} 毫升`)}
-      </div>`;
+      <div class="goals">${ringsSvg(rings, 11, 2.5, shownRings)}<div class="goal-list">
+        ${goal("train", "训练", main.length ? "✓" : today.kind ? "还没练" : "休息", main.length ? esc([...new Set(main.map((r) => r.kind))].join("、")) : today.kind ? "练完合上" : "今天不用练", today.kind)}
+        ${goal("micro", "微运动", `${micro}/${microGoal}`, free ? "今天随意" : `至少 ${microGoal} 次`, micro % 2 ? "微运动B" : "微运动A")}
+        ${goal("water", "喝水", water, `目标 ${waterTarget()} 毫升`, WATER)}
+      </div></div>${allClosed(today.day) ? '<p class="closed">今天的圈都合上了</p>' : ""}`;
+    shownRings = rings.map((r) => r.ratio);
   }
 
   function renderKinds(todays, today) {
@@ -318,8 +343,8 @@
       }
       const marks = [...new Set(items.filter(isMain).map((r) => r.kind))].slice(0, 2)
         .map((kind) => `<span class="mark${CARDIO.includes(kind) ? " cardio" : ""}">${kind === "快走" ? "走" : kind === "爬楼梯" ? "楼" : kind === "户外有氧" ? "外" : kind.slice(-1)}</span>`).join("");
-      const label = `${d.getMonth() + 1} 月 ${d.getDate()} 日，${items.length ? `${items.length} 条记录` : "没有记录"}`;
-      return `<button type="button" data-day="${key}" aria-label="${label}" aria-pressed="${key === selectedDay}" class="${items.length ? "has" : ""}${key === todayKey ? " today" : ""}"${key > todayKey ? " disabled" : ""}><b class="num">${d.getDate()}</b><span class="marks">${marks}</span><span class="dots">${"<i></i>".repeat(Math.min(micro, 4))}</span></button>`;
+      const label = `${d.getMonth() + 1} 月 ${d.getDate()} 日，${items.length ? `${items.length} 条记录` : "没有记录"}${items.length && allClosed(key) ? "，圈都合上了" : ""}`;
+      return `<button type="button" data-day="${key}" aria-label="${label}" aria-pressed="${key === selectedDay}" class="${items.length ? "has" : ""}${key === todayKey ? " today" : ""}"${key > todayKey ? " disabled" : ""}><b class="num">${d.getDate()}</b>${key > todayKey ? "" : ringsSvg(ringsOn(key), 12, 3)}${view === "week" ? `<span class="marks">${marks}</span>` : ""}</button>`;
     }).join("");
 
     const goal = phaseOn(dayText(last) < todayKey ? dayText(last) : todayKey);
@@ -331,7 +356,7 @@
     document.querySelectorAll("[data-view]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
     el("log").innerHTML = `<div class="pager"><button class="round" type="button" data-move="-1" aria-label="往前"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.500 6-6 6 6 6"/></svg></button><strong>${title}</strong><button class="round" type="button" data-move="1" aria-label="往后"${dayText(last) >= todayKey ? " disabled" : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.500 6 6 6-6 6"/></svg></button></div>
       <div class="days">${[...WEEKDAYS].map((w) => `<small>${w}</small>`).join("")}${"<i></i>".repeat(lead)}${cells}</div>
-      <div class="legend"><span><i class="mark" style="font-style:normal">A</i>力量</span><span><i class="mark cardio" style="font-style:normal">走</i>快走 / 爬楼 / 户外</span><span class="dots" style="height:auto"><i></i>微运动</span></div>
+      <div class="legend"><span><i class="key train"></i>训练</span><span><i class="key micro"></i>微运动</span><span><i class="key water"></i>喝水</span></div>
       <div class="week-stats"><div>力量训练 <b class="num">${strength}</b>次<small>${view === "week" ? goal.strength ? `每周至少 ${goal.strength} 次` : `${goal.name}不作要求` : "这个月合计"}</small></div><div>微运动达标 <b class="num">${microDays}/${workdays}</b>天<small>工作日每天至少 ${goal.micro} 次</small></div></div>
       <div class="day-head"><h3>${selectedDay === todayKey ? "今天" : `${date.getMonth() + 1} 月 ${date.getDate()} 日 周${WEEKDAYS[weekdayIndex(date)]}`}</h3><p>${facts}</p></div>
       ${items.length ? `<ul class="rows">${items.map((r) => `<li><time>${esc(r.at.slice(11))}</time><span>${esc(r.kind)}${r.ml ? ` ${esc(r.ml)} 毫升` : ""}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span><em>${r.source === "网页" ? "网页" : "管家"}</em><button type="button" data-delete="records" data-id="${esc(r.id)}" aria-label="删除 ${esc(r.at.slice(11))} ${esc(r.kind)}">${TRASH}</button></li>`).join("")}</ul>` : `<p class="empty">${selectedDay === todayKey ? "今天还没有记录，从一次微运动开始。" : "这天没有记录。"}</p>`}`;
@@ -570,7 +595,10 @@
     error.hidden = true;
     buttons.forEach((b) => { b.disabled = true; });
     pressed.textContent = "正在保存…";
+    const today = dayText(new Date());
+    const closedBefore = allClosed(today);
     const problem = await change();
+    if (!problem && !closedBefore && allClosed(today)) success = "今天的圈都合上了！";
     if (sheet !== current) { toast(problem ? `没保存上：${problem}` : success); return; } // 等待时面板已被关掉
     if (problem) {
       buttons.forEach((b) => { b.disabled = false; });

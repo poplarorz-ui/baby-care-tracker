@@ -65,8 +65,41 @@ html[data-theme="dark"] .sun { display: block; }
 .goal strong { margin-top: 6px; font-size: 14px; }
 .goal small { color: var(--hero-soft); font-size: 12px; }
 
+.journey { margin-top: 16px; }
+.journey p { display: flex; justify-content: space-between; gap: 10px; color: var(--hero-soft); font-size: 13px; }
+.journey b { color: var(--hero-ink); }
+.journey div { display: flex; gap: 3px; margin-top: 6px; }
+.journey i { height: 6px; border-radius: 3px; background: linear-gradient(var(--lime), var(--lime)) 0 / var(--done) 100% no-repeat var(--hero-track); }
+
+/* 目标、清单、自查 */
+.goal-weight { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.goal-weight b { font-size: 30px; line-height: 1.2; }
+.goal-weight span { color: var(--muted); font-size: 14px; }
+.goal-weight span b { color: var(--ink); font-size: 20px; }
+.meter { height: 10px; margin: 8px 0; border-radius: 5px; background: var(--sunk); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 5px; background: var(--green); }
+.goal-note { color: var(--soft-ink); font-size: 14px; }
+.goal-facts { display: grid; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 14px; }
+.goal-facts div { display: flex; justify-content: space-between; gap: 12px; }
+.goal-facts dt { color: var(--muted); white-space: nowrap; }
+.goal-facts dd { text-align: right; }
+.todo li { display: flex; align-items: center; gap: 12px; min-height: 54px; border-bottom: 1px solid var(--line); }
+.todo li:last-child { border-bottom: 0; }
+.todo .tick { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; color: var(--soft-ink); background: var(--sunk); font-size: 13px; font-weight: 700; }
+.todo .ok .tick { color: var(--on-green); background: var(--green); }
+.todo div { flex: 1; min-width: 0; }
+.todo small { display: block; color: var(--muted); font-size: 12px; }
+.scores { width: 100%; border-collapse: collapse; font-size: 14px; }
+.scores th { color: var(--muted); font-size: 12px; font-weight: 500; }
+.scores th, .scores td { padding: 8px 4px; border-bottom: 1px solid var(--line); text-align: center; }
+.scores :is(th, td):first-child { text-align: left; }
+.field + .field, .field + .score { margin-top: 12px; }
+.score { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin-bottom: 14px; font-size: 14px; }
+.score input { grid-column: 1 / -1; height: 32px; padding: 0; border: 0; background: none; accent-color: var(--green); }
+.score output { font-weight: 700; }
+
 /* 打卡格子 */
-.kinds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .kinds button { --tone: var(--green); --tone-soft: var(--green-soft); position: relative; display: grid; justify-items: center; align-content: start; min-height: 104px; padding: 11px 2px 9px; border: 1.5px solid transparent; border-radius: 16px; background: var(--sunk); transition: transform .12s ease; }
 .kinds button:active { transform: scale(.96); }
 .tone-strength { --tone: var(--strength) !important; --tone-soft: var(--strength-soft) !important; }
@@ -163,6 +196,7 @@ details[open] > summary::after { margin-bottom: 0; transform: rotate(225deg); }
 .chart { position: relative; margin-top: 12px; touch-action: pan-y; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .target { stroke: var(--strength); stroke-width: 1.5; stroke-dasharray: 5 5; }
 .chart .line { stroke: var(--green); stroke-width: 2; }
 .chart .dot { fill: var(--green); stroke: var(--card); stroke-width: 2; }
 .chart .hair { stroke: var(--muted); stroke-width: 1; }

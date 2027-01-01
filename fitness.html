@@ -7,7 +7,7 @@
     <meta name="description" content="锻炼打卡：今天的安排、动作做法、打卡记录和体重趋势" />
     <title>锻炼打卡</title>
     <script>(function(){try{var t=localStorage.getItem("baby-care-theme");if(t!=="dark"&&t!=="light")t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t;}catch(e){}})();</script>
-    <link rel="stylesheet" href="fitness-page.css?v=20270101-03" />
+    <link rel="stylesheet" href="fitness-page.css?v=20270102-01" />
   </head>
   <body>
     <header class="bar">
@@ -40,6 +40,14 @@
         </section>
       </div>
       <div class="col">
+        <section class="card" id="goalCard" aria-labelledby="goalTitle">
+          <div class="card-head"><h2 id="goalTitle">我的目标</h2><p id="goalHint"></p></div>
+          <div id="goal"></div>
+        </section>
+        <section class="card" aria-labelledby="weekTitle">
+          <div class="card-head"><h2 id="weekTitle">本周清单</h2></div>
+          <ul class="todo" id="todo"></ul>
+        </section>
         <section class="card" aria-labelledby="logTitle">
           <div class="card-head"><h2 id="logTitle">打卡记录</h2>
             <div class="segment" role="group" aria-label="显示范围"><button type="button" data-view="week">周</button><button type="button" data-view="month">月</button></div>
@@ -56,14 +64,18 @@
           </form>
           <div id="weight"></div>
         </section>
+        <section class="card" aria-labelledby="reviewTitle">
+          <div class="card-head"><h2 id="reviewTitle">每月自查</h2><button class="soft" type="button" data-kind="自查">打分</button></div>
+          <div id="review"></div>
+        </section>
       </div>
     </main>
 
     <dialog id="sheet" aria-labelledby="sheetTitle"><form id="sheetForm" method="dialog"></form></dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="fitness-core.js?v=20270101-01"></script>
-    <script src="fitness-page.js?v=20270101-03"></script>
+    <script src="fitness-core.js?v=20270102-01"></script>
+    <script src="fitness-page.js?v=20270102-01"></script>
     <script src="theme.js?v=20270101-01"></script>
   </body>
 </html>

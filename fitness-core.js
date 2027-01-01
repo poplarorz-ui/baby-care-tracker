@@ -11,7 +11,7 @@ window.FitnessCore = (() => {
   const FILE_URL = `https://api.github.com/repos/poplarorz-ui/baby-care-data/contents/${encodeURIComponent(CLOUD_PATH)}`;
   const WATER = "喝水";
   const STRENGTH = ["力量A", "力量B"];
-  const CARDIO = ["快走", "户外有氧"];
+  const CARDIO = ["快走", "爬楼梯", "户外有氧"];
 
   const pad = (n) => String(n).padStart(2, "0");
   const dayText = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

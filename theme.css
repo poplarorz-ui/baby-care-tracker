@@ -377,53 +377,6 @@ html[data-theme="dark"] .vocab-graduated { color: #88cdae !important; }
 /* fitness.css */
 html[data-theme="dark"] .fitness-button-icon { color: #7ecaad; background: #1d2621; }
 html[data-theme="dark"] .fitness-badge { background: #4a9072; }
-html[data-theme="dark"] .fitness-modal-heading > span { background: #1d2621; }
-html[data-theme="dark"] .fitness-work { color: #86d0b2; background: #1e2823; }
-html[data-theme="dark"] .fitness-today { border: 1px solid #313e37; background: #212b26; }
-html[data-theme="dark"] .fitness-today ol { color: #c3bdba; }
-html[data-theme="dark"] .fitness-schedule > li { border-top: 1px dashed #313e37; }
-html[data-theme="dark"] .fitness-schedule > li > time { color: #7ecaad; }
-html[data-theme="dark"] .fitness-schedule > li > div > details > p { color: #c3bdba; }
-html[data-theme="dark"] .fitness-schedule > li.done { color: #aaa19d; }
-html[data-theme="dark"] .fitness-schedule > li.done > em { color: #86d0b2; background: #1d2621; }
-html[data-theme="dark"] .fitness-schedule > li.due > em { color: #d2887e; background: #2a1e1c; }
-html[data-theme="dark"] .fitness-schedule > li.missed > em { color: #aaa19d; background: #24211f; }
-html[data-theme="dark"] .fitness-schedule > li.next > em { color: #dba46a; background: #29231b; }
-html[data-theme="dark"] .fitness-kinds > button { background: #2c2826; }
-html[data-theme="dark"] .fitness-kinds > button.selected { outline: 2.5px solid #3f846a; }
-html[data-theme="dark"] .fitness-kinds > button.suggested { border: 1.5px dashed #7cc0a1; }
-html[data-theme="dark"] .fitness-kinds > button.done { border-color: #7cc0a1; background: #1d2621; }
-html[data-theme="dark"] .fitness-kinds > button.done small { color: #86d0b2; }
-html[data-theme="dark"] .fitness-confirm { background: #212b26; border: 1px solid #313e37; }
-html[data-theme="dark"] .fitness-confirm button { background: #2c2826; }
-html[data-theme="dark"] .fitness-confirm button.ok { border-color: #3f846a; background: #3c7f66; }
-html[data-theme="dark"] .fitness-confirm button.undo { border-color: #d1897b; color: #d2887e; }
-html[data-theme="dark"] .fitness-list em { color: #a9a19d; background: #27221f; }
-html[data-theme="dark"] .fitness-list button:hover { color: #da8177; background: #2b201d; }
-html[data-theme="dark"] .fitness-day { background: #2a2521; }
-html[data-theme="dark"] .fitness-day.today { outline: 2px solid #7cc0a1; background: #1f2a25; }
-html[data-theme="dark"] .fitness-day .dots { color: #7ac3a4; }
-html[data-theme="dark"] .fitness-day em.water { color: #6fb0d0; }
-html[data-theme="dark"] .tag.strength { background: #d17244; }
-html[data-theme="dark"] .tag.cardio { background: #4794bb; }
-html[data-theme="dark"] .fitness-summary span { background: #2a2521; }
-html[data-theme="dark"] .bmi-tag.ok { color: #86d0b2; background: #1d2621; }
-html[data-theme="dark"] .bmi-tag.low { color: #6fb0d0; background: #1c252a; }
-html[data-theme="dark"] .bmi-tag.high { color: #dba46a; background: #29231b; }
-html[data-theme="dark"] .bmi-tag.over { color: #d2887e; background: #2a1e1c; }
-html[data-theme="dark"] .fitness-foot button { background: #2c2826; }
-html[data-theme="dark"] .fitness-guide > summary { color: #86d0b2; }
-html[data-theme="dark"] .fitness-guide > div { background: #2c2826; border: 1px solid #313e37; }
-html[data-theme="dark"] .fitness-guide p.guide-tag { color: #7ecaad; }
-html[data-theme="dark"] .fitness-guide dt { color: #7ecaad; }
-html[data-theme="dark"] .fitness-guide dt.warn { color: #d2887e; }
-html[data-theme="dark"] .fitness-guide dd { color: #c3bdba; }
-html[data-theme="dark"] .fitness-principles summary { color: #7ecaad; }
-html[data-theme="dark"] .fitness-principles ul { color: #c3bdba; }
-html[data-theme="dark"] .fitness-weight-row button, html[data-theme="dark"] .fitness-weight button { background: #2c2826; }
-html[data-theme="dark"] .fitness-weight-row button[data-weight="open"] { border-color: #3f846a; color: #86d0b2; }
-html[data-theme="dark"] .fitness-weight { background: #212b26; border: 1px solid #313e37; }
-html[data-theme="dark"] .fitness-weight button.ok { border-color: #3f846a; background: #3c7f66; }
 
 /* 手工补充 */
 html[data-theme="dark"] body { background: radial-gradient(circle at 5% 1%, rgba(120,70,50,.16), transparent 22rem), radial-gradient(circle at 96% 18%, rgba(50,90,110,.14), transparent 24rem), #141211; }

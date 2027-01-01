@@ -22,7 +22,7 @@
   function apply(theme) {
     root.dataset.theme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = THEME_COLORS[theme];
+    if (meta) meta.content = meta.dataset[theme] || THEME_COLORS[theme];
     if (button) {
       const label = theme === "dark" ? "切换到浅色模式" : "切换到深色模式";
       button.setAttribute("aria-label", label);

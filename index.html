@@ -9,8 +9,8 @@
     <link rel="stylesheet" href="styles.css?v=20261026-01" />
     <link rel="stylesheet" href="vocab.css?v=20261216-01" />
     <script>(function(){try{var t=localStorage.getItem("baby-care-theme");if(t!=="dark"&&t!=="light")t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t;}catch(e){}})();</script>
-    <link rel="stylesheet" href="fitness.css?v=20261218-06" />
-  <link rel="stylesheet" href="theme.css?v=20261224-01" />
+    <link rel="stylesheet" href="fitness.css?v=20270101-01" />
+  <link rel="stylesheet" href="theme.css?v=20270101-01" />
   </head>
   <body>
     <div class="page-shell">
@@ -37,11 +37,11 @@
             <b class="vocab-badge" id="vocabEntryBadge" hidden></b>
             <span><strong>背单词</strong><small id="vocabEntryHint">考研大纲 5530 词</small></span>
           </button>
-          <button class="data-button fitness-button" id="fitnessButton" type="button" aria-label="打开锻炼打卡">
+          <a class="data-button fitness-button" id="fitnessButton" href="fitness.html" aria-label="打开锻炼打卡">
             <span class="data-button-icon fitness-button-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12"/></svg></span>
             <b class="fitness-badge" id="fitnessEntryBadge" hidden></b>
             <span><strong>锻炼打卡</strong><small id="fitnessEntryHint">肩颈体态 · 减脂</small></span>
-          </button>
+          </a>
         </div>
       </header>
 
@@ -396,18 +396,11 @@
       </section>
     </div>
 
-    <div class="modal-backdrop" id="fitnessModalBackdrop" hidden>
-      <section class="modal fitness-modal" role="dialog" aria-modal="true" aria-labelledby="fitnessModalTitle">
-        <button class="modal-close" id="fitnessModalClose" type="button" aria-label="关闭">×</button>
-        <div class="modal-heading fitness-modal-heading"><span>🏃</span><div><p class="eyebrow">肩颈体态 · 减脂塑形</p><h2 id="fitnessModalTitle">锻炼打卡</h2></div></div>
-        <div id="fitnessContent"></div>
-      </section>
-    </div>
-
     <script src="care-guide.js?v=20261026-02"></script>
     <script src="app.js?v=20261119-01"></script>
     <script src="vocab.js?v=20261216-01"></script>
-    <script src="fitness.js?v=20261218-06"></script>
-    <script src="theme.js?v=20261224-01"></script>
+    <script src="fitness-core.js?v=20270101-01"></script>
+    <script src="fitness.js?v=20270101-01"></script>
+    <script src="theme.js?v=20270101-01"></script>
   </body>
 </html>

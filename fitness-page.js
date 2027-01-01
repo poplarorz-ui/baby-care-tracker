@@ -19,6 +19,7 @@
   ];
   // 生活上的打卡：不在打卡格子里，也存成普通记录（内容写在 note），管家会原样保留
   const LIFE = [
+    { kind: "饮食", label: "今天的饮食", icon: '<path d="M4 11h16a8 8 0 0 1-16 0ZM8 21h8M9 7c0-1.500 1.500-1.500 1.500-3M14 7c0-1.500 1.500-1.500 1.500-3"/>' },
     { kind: "出门", label: "出门走走", icon: '<path d="M5 21V4h10v17M3 21h18M15 8h4v13M11.500 12.500v.010"/>' },
     { kind: "新事", label: "试了件新事", icon: '<path d="m12 3 2.500 6 6.500.500-5 4.200 1.600 6.300L12 16.500 6.400 20 8 13.700 3 9.500 9.500 9 12 3Z"/>' },
     { kind: "自查", label: "每月自查", icon: '<path d="M5 20V11M12 20V4M19 20v-6"/>' },
@@ -151,8 +152,12 @@
       phase.slots.forEach(([time, letter]) => items.push({ time, kind: `微运动${letter}`, what: `工间微运动 ${letter}（约 4 分钟）`, moves: plan().routines?.[letter]?.steps }));
     }
     if (today.letter) {
-      const moves = [...(plan().warmup || []).map((x) => `热身 · ${x}`), ...(plan().strength?.[today.letter] || []).map((x) => x.replace(" × ", ` ${phase.sets} 组 × `)), ...(plan().cooldown || []).map((x) => `拉伸 · ${x}`)];
-      items.push({ time: plan().trainTime || "19:30", kind: today.kind, what: `力量训练 ${today.letter}（约 ${phase.train} 分钟，每个动作 ${phase.sets} 组）`, detail: "组间休息 45～75 秒；每组做完还能再做 2～3 个刚好", moves });
+      const moveText = (x) => {
+        const swap = phase.swap?.[x.split(" × ")[0]];
+        return (swap ? swap.join(" × ") : x).replace(" × ", ` ${phase.sets} 组 × `);
+      };
+      const moves = [...(plan().warmup || []).map((x) => `热身 · ${x}`), ...(plan().strength?.[today.letter] || []).map(moveText), ...(plan().cooldown || []).map((x) => `拉伸 · ${x}`)];
+      items.push({ time: plan().trainTime || "19:30", kind: today.kind, what: `力量训练 ${today.letter}（约 ${phase.train} 分钟，每个动作 ${phase.sets} 组）`, detail: `组间休息 45～75 秒；每组做完还能再做 2～3 个刚好。${plan().tired ? `${plan().tired}。` : ""}`, moves });
     } else if (today.kind) {
       items.push({ time: (today.kind === "户外有氧" ? plan().weekendTime : plan().trainTime) || "19:30", kind: today.kind, what: today.title, detail: today.kind === "户外有氧" ? "快走、慢跑、骑行、爬山、打球任选" : today.kind === "爬楼梯" ? "往上走，下楼坐电梯，中间可以歇；膝盖不舒服就换成快走" : "微喘但还能说完整句子的速度" });
     }
@@ -187,6 +192,11 @@
     return `<div class="journey"><p><span><b class="num">第 ${number} 天</b> / 共 ${goal.days} 天</span><span>${esc(stage.name)}</span></p><div aria-hidden="true">${bars}</div></div>`;
   }
 
+  // 今天的训练做了没有；没睡好减量练的，做哪一项都算
+  const trainingDone = (todays, today) => todays.filter((r) => isMain(r) && (r.kind === today.kind || (CARDIO.includes(r.kind) && CARDIO.includes(today.kind)) || r.note?.includes("减量"))).pop();
+  // 饮食三条全做到才算一天；语音记的没有写条数，按全做到算
+  const dietFull = (r) => r.kind === "饮食" && (!/\d\/3/.test(r.note || "") || r.note.includes("3/3"));
+
   function renderHero(now, todays, today) {
     const micro = todays.filter(isMicro).length;
     const { phase } = today;
@@ -194,7 +204,7 @@
     const free = weekdayIndex(now) > 4 || isStartDay(today.day);
     const water = core.waterOn(data, today.day);
     const main = todays.filter(isMain);
-    const done = main.filter((r) => r.kind === today.kind || (CARDIO.includes(r.kind) && CARDIO.includes(today.kind))).pop();
+    const done = trainingDone(todays, today);
     const work = data?.work?.on ? `<p class="work">上班模式${data.work.next ? ` · 下次提醒 ${esc(String(data.work.next).slice(11))}` : ""}</p>` : "";
     const button = !today.kind ? "" : done
       ? `<button class="go done" type="button" data-kind="${today.kind}">✓ ${esc(done.at.slice(11))} 已完成</button>`
@@ -215,6 +225,10 @@
       const text = !count ? minutes : k.kind === WATER ? `${core.waterOn(data, today.day)} 毫升` : `今天 ${count} 次`;
       return `<button type="button" data-kind="${k.kind}" class="${k.tone ? `tone-${k.tone}` : ""}${count ? " done" : ""}${k.kind === today.kind && !count ? " suggested" : ""}"><span class="icon">${svg(k)}</span><strong>${k.label}</strong><small>${text}</small></button>`;
     }).join("");
+    if (!goalOn()?.diet) return;
+    const diet = todays.filter((r) => r.kind === "饮食").pop();
+    const full = todays.some(dietFull);
+    el("kinds").innerHTML += `<button type="button" data-kind="饮食" class="wide${full ? " done" : ""}"><span class="icon">${svg(findKind("饮食"))}</span><span><strong>饮食</strong><small>${full ? "今天三条都做到了" : diet ? `${esc(diet.note)}，改好了可以再记` : "三条都做到了吗？睡前记一下"}</small></span></button>`;
   }
 
   /* ---------- 安排和动作做法 ---------- */
@@ -252,6 +266,7 @@
       const timed = /^\d/.test(time);
       let done = false;
       if (it.kind === WATER) done = core.waterOn(data, today.day) >= waterTarget();
+      else if (it.kind && it.kind === today.kind) done = Boolean(trainingDone(todays, today));
       else if (it.kind) {
         seen[it.kind] = (seen[it.kind] || 0) + 1;
         done = todays.filter((r) => r.kind === it.kind).length >= seen[it.kind];
@@ -433,7 +448,8 @@
     const wait = goal ? goal.stages[0].day - dayNumber(day) + 1 : 0; // 第二段开始才要求试新事
     const news = week.filter((r) => r.kind === "新事");
     const row = (count, target, title, sub, kind) => `<li class="${count >= target ? "ok" : ""}"><span class="tick num">${count >= target ? "✓" : `${count}/${target}`}</span><div>${title}<small>${sub}</small></div>${kind ? `<button class="soft" type="button" data-kind="${kind}">记一笔</button>` : ""}</li>`;
-    el("todo").innerHTML = row(daysOf(isMain), 3, "运动 3 天", "力量、快走、爬楼梯、户外，打卡后自动算")
+    el("todo").innerHTML = (goal?.diet ? row(daysOf(dietFull), goal.dietDays, `饮食 ${goal.dietDays} 天`, "三条都做到才算，留两天给聚餐", "饮食") : "")
+      + row(daysOf(isMain), 3, "运动 3 天", "力量、快走、爬楼梯、户外，打卡后自动算")
       + row(daysOf((r) => r.kind === "出门" || r.kind === "户外有氧"), 2, "出门 2 天", "散步、聚会、带娃出去，户外有氧也算", "出门")
       + row(news.length, 1, "试 1 件新事", news.length ? esc(news[news.length - 1].note) : wait > 0 ? `${wait} 天后开始，想先试也行` : "没做过的都算，记一句感受", "新事");
   }
@@ -492,7 +508,9 @@
       ${kind === "出门" ? '<label class="field">去哪了（可选）<input name="text" maxlength="60" placeholder="例如 带娃去公园"></label>' : ""}
       ${kind === "新事" ? '<label class="field">试了什么，感觉怎么样<input name="text" maxlength="100" required placeholder="例如 第一次手冲咖啡，挺好玩"></label>' : ""}
       ${kind === "自查" ? [["生活有意思的程度", "越高越好"], ["焦虑空虚的程度", "越低越好"], ["对自己的满意度", "越高越好"]].map(([name, hint], i) => `<label class="score"><span>${name}（${hint}）</span><output>5</output><input name="score${i}" type="range" min="1" max="10" value="5"></label>`).join("") : ""}
-      <label class="field"${kind === "自查" ? " hidden" : ""}>${kind === WATER ? "什么时候喝的" : LIFE.includes(k) ? "什么时候" : "什么时候做完的"}<input name="time" type="time" value="${now}" required></label>
+      ${kind === "饮食" ? `<div class="checks">${(goalOn()?.diet || []).map((text, i) => `<label><input type="checkbox" name="diet${i}"><span>${esc(text)}</span></label>`).join("")}</div>` : ""}
+      ${isMain(k) ? '<div class="checks"><label><input type="checkbox" name="tired"><span>昨晚没睡好，减量练的（照样算完成）</span></label></div>' : ""}
+      <label class="field"${kind === "自查" || kind === "饮食" ? " hidden" : ""}>${kind === WATER ? "什么时候喝的" : LIFE.includes(k) ? "什么时候" : "什么时候做完的"}<input name="time" type="time" value="${now}" required></label>
       <p class="sheet-error" role="alert" hidden></p>
       <div class="sheet-actions"><button class="primary" value="ok">${LIFE.includes(k) ? "保存" : last ? "再打一次卡" : "确认打卡"}</button>
         ${last ? `<button class="plain danger" value="undo" formnovalidate>取消 ${esc(last.at.slice(11))} 的打卡</button>` : ""}
@@ -534,6 +552,12 @@
       const record = { id: newId(), day, at: `${day} ${time}`, kind: current.kind, note: "", source: "网页" };
       if (current.kind === WATER) record.ml = Number(values.get("ml")) || cupMl();
       if (Number(values.get("floors")) > 0) record.note = `${Math.round(Number(values.get("floors")))} 层`;
+      if (values.get("tired")) record.note = [record.note, "减量"].filter(Boolean).join(" · ");
+      if (current.kind === "饮食") {
+        const count = [0, 1, 2].filter((i) => values.get(`diet${i}`)).length;
+        if (!count) { fail("做到哪条就勾哪条；今天都没做到就不用记。"); return; }
+        record.note = `做到 ${count}/3 条`;
+      }
       if (values.get("text")) record.note = values.get("text").trim();
       if (current.kind === "新事" && !record.note) { fail("写一句试了什么。"); return; }
       if (current.kind === "自查") record.note = SCORES.map((name, i) => `${name} ${values.get(`score${i}`)}`).join(" · ");

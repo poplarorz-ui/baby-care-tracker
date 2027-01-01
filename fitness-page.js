@@ -11,10 +11,10 @@
     { kind: "微运动B", label: "微运动 B", sub: "激活 4 分钟", icon: '<path d="M13 3 5 13.500h6L10 21l9-11h-6.500L13 3Z"/>' },
     { kind: "起身活动", label: "起身活动", sub: "走动一下", icon: '<circle cx="13" cy="4" r="1.800"/><path d="m12.500 8-2 5 3 3v5M10.500 13 8 20.500M12.500 8l2.500 3.500 3 .5M12.500 8 8.500 9.500 7.500 13"/>' },
     { kind: WATER, label: "喝水", sub: "还没喝", tone: "cardio", icon: '<path d="M12 3s6.500 7 6.500 11.500a6.500 6.500 0 0 1-13 0C5.500 10 12 3 12 3Z"/>' },
-    { kind: "力量A", label: "力量 A", sub: "约 35 分钟", tone: "strength", icon: DUMBBELL },
-    { kind: "力量B", label: "力量 B", sub: "约 35 分钟", tone: "strength", icon: DUMBBELL },
-    { kind: "快走", label: "快走", sub: "30 分钟", tone: "cardio", icon: '<path d="M3 16V8.500l3 1.500c1.200.7 2.300.5 3-.7l4.500 4.200 5 1.200c1.600.4 2.500 1.400 2.500 3V19H3v-3ZM3 16h18"/>' },
-    { kind: "户外有氧", label: "户外有氧", sub: "40 分钟", tone: "cardio", icon: '<path d="m12 3-6 8h3l-4 6h14l-4-6h3l-6-8ZM12 17v4"/>' },
+    { kind: "力量A", label: "力量 A", tone: "strength", icon: DUMBBELL },
+    { kind: "力量B", label: "力量 B", tone: "strength", icon: DUMBBELL },
+    { kind: "快走", label: "快走", tone: "cardio", icon: '<path d="M3 16V8.500l3 1.500c1.200.7 2.300.5 3-.7l4.500 4.200 5 1.200c1.600.4 2.500 1.400 2.500 3V19H3v-3ZM3 16h18"/>' },
+    { kind: "户外有氧", label: "户外有氧", tone: "cardio", icon: '<path d="m12 3-6 8h3l-4 6h14l-4-6h3l-6-8ZM12 17v4"/>' },
   ];
   const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>';
 
@@ -43,7 +43,19 @@
   const plan = () => data?.plan || {};
   const cupMl = () => Number(plan().cupMl) || 250;
   const waterTarget = () => Number(plan().waterTarget) || 2000;
-  const minLine = () => ({ micro_per_day: 2, strength_per_week: 2, ...plan().minLine });
+  // 阶段表（从松到紧）在管家的 fitness.py 里维护，同步到 plan.phases；没同步过时用完整强度
+  const DEFAULT_PHASE = { name: "", sets: 3, micro: 2, strength: 2, slots: [], train: "35", walk: "30", outdoor: "40", tip: "", week: { 0: "力量", 1: "快走", 2: "力量", 3: "快走", 4: "力量", 5: "户外", 6: "休息" } };
+
+  function phaseOn(day) {
+    const start = plan().start;
+    const phases = plan().phases;
+    if (!start || !Array.isArray(phases) || !phases.length) return { ...DEFAULT_PHASE, number: 0 };
+    const number = Math.max(1, Math.floor(Math.round((parseDay(day) - parseDay(start)) / 86400000) / 7) + 1);
+    let last = 0;
+    const phase = phases.find((p) => number <= (last += p.weeks)) || phases[phases.length - 1];
+    return { ...DEFAULT_PHASE, ...phase, number };
+  }
+  const isStartDay = (day) => day === plan().start; // 开始那天是准备日，不用练
 
   function bodyList() {
     const deleted = data?.deleted || {};
@@ -98,24 +110,37 @@
 
   /* ---------- 今天 ---------- */
 
-  function phaseText(now) {
-    const start = plan().start ? parseDay(plan().start) : null;
-    if (!start || Number.isNaN(start.getTime())) return "";
-    const week = Math.floor(Math.round((parseDay(dayText(now)) - start) / 86400000) / 7) + 1;
-    if (week < 1) return "";
-    return ` · 第 ${week} 周 ${week <= 2 ? "适应期" : week <= 6 ? "建立期" : week <= 12 ? "提升期" : "保持期"}`;
-  }
-
   function todayPlan(now) {
-    const index = weekdayIndex(now);
-    const key = plan().week?.[String(index)] || ["力量", "快走", "力量", "快走", "力量", "户外", "休息"][index];
+    const day = dayText(now);
+    const phase = phaseOn(day);
+    if (isStartDay(day)) return { title: "准备日，今天不用练", kind: "", phase };
+    const key = phase.week[weekdayIndex(now)];
     if (key === "力量") {
       // 今天练过就显示练的那套；没练过就和上一次交替
-      const last = records().filter((r) => STRENGTH.includes(r.kind)).sort(byAt).pop();
-      const letter = last ? (last.day === dayText(now) ? last.kind.slice(-1) : last.kind === "力量A" ? "B" : "A") : "A";
-      return { title: `力量训练 ${letter}`, items: plan().strength?.[letter] || [], kind: `力量${letter}` };
+      const last = records().filter((r) => STRENGTH.includes(r.kind) && r.day >= (plan().start || "")).sort(byAt).pop();
+      const letter = last ? (last.day === day ? last.kind.slice(-1) : last.kind === "力量A" ? "B" : "A") : "A";
+      return { title: `力量训练 ${letter}`, letter, kind: `力量${letter}`, phase };
     }
-    return { title: plan().weekText?.[key] || key, items: [], kind: key === "快走" ? "快走" : key === "户外" ? "户外有氧" : "" };
+    if (key === "快走") return { title: `快走 ${phase.walk} 分钟`, kind: "快走", phase };
+    if (key === "户外") return { title: `户外有氧 ${phase.outdoor} 分钟`, kind: "户外有氧", phase };
+    return { title: "休息日", kind: "", phase };
+  }
+
+  // 管家没开、没同步当天安排时，网页按阶段表自己排
+  function ownSchedule(now, today) {
+    const { phase } = today;
+    const items = [];
+    if (weekdayIndex(now) < 5 && !isStartDay(today.day)) {
+      phase.slots.forEach(([time, letter]) => items.push({ time, kind: `微运动${letter}`, what: `工间微运动 ${letter}（约 4 分钟）`, moves: plan().routines?.[letter]?.steps }));
+    }
+    if (today.letter) {
+      const moves = [...(plan().warmup || []).map((x) => `热身 · ${x}`), ...(plan().strength?.[today.letter] || []).map((x) => x.replace(" × ", ` ${phase.sets} 组 × `))];
+      items.push({ time: plan().trainTime || "19:30", kind: today.kind, what: `力量训练 ${today.letter}（约 ${phase.train} 分钟，每个动作 ${phase.sets} 组）`, moves });
+    } else if (today.kind) {
+      items.push({ time: (today.kind === "快走" ? plan().trainTime : plan().weekendTime) || "19:30", kind: today.kind, what: today.title, detail: "微喘但还能说完整句子的速度" });
+    }
+    items.push({ time: "全天", kind: WATER, what: `喝水 ${waterTarget()} 毫升` });
+    return { items: items.sort((a, b) => a.time.localeCompare(b.time)) };
   }
 
   function ring(ratio, value, label, sub) {
@@ -126,7 +151,9 @@
 
   function renderHero(now, todays, today) {
     const micro = todays.filter(isMicro).length;
-    const microGoal = minLine().micro_per_day;
+    const { phase } = today;
+    const microGoal = phase.micro;
+    const free = weekdayIndex(now) > 4 || isStartDay(today.day);
     const water = core.waterOn(data, today.day);
     const main = todays.filter(isMain);
     const done = main.filter((r) => r.kind === today.kind).pop();
@@ -134,11 +161,11 @@
     const button = !today.kind ? "" : done
       ? `<button class="go done" type="button" data-kind="${today.kind}">✓ ${esc(done.at.slice(11))} 已完成</button>`
       : `<button class="go" type="button" data-kind="${today.kind}">练完了，打卡</button>`;
-    el("hero").innerHTML = `<p class="when">${now.getMonth() + 1} 月 ${now.getDate()} 日 星期${WEEKDAYS[weekdayIndex(now)]}${phaseText(now)}</p>
-      <h2>${esc(today.title)}</h2>${work}${button}
+    el("hero").innerHTML = `<p class="when">${now.getMonth() + 1} 月 ${now.getDate()} 日 星期${WEEKDAYS[weekdayIndex(now)]}${phase.number ? ` · 第 ${phase.number} 周 ${esc(phase.name)}` : ""}</p>
+      <h2>${esc(today.title)}</h2>${phase.tip ? `<p class="phase-tip">${esc(phase.tip)}</p>` : ""}${work}${button}
       <div class="goals">
         ${ring(main.length ? 1 : 0, main.length ? "✓" : today.kind ? "0" : "休", "训练", main.length ? esc(main.map((r) => r.kind).join("、")) : today.kind ? "还没练" : "今天休息")}
-        ${ring(micro / microGoal, micro, "微运动", weekdayIndex(now) < 5 ? `至少 ${microGoal} 次` : "周末随意")}
+        ${ring(micro / microGoal, micro, "微运动", free ? "今天随意" : `至少 ${microGoal} 次`)}
         ${ring(water / waterTarget(), water, "喝水", `目标 ${waterTarget()} 毫升`)}
       </div>`;
   }
@@ -146,7 +173,8 @@
   function renderKinds(todays, today) {
     el("kinds").innerHTML = KINDS.map((k) => {
       const count = todays.filter((r) => r.kind === k.kind).length;
-      const text = !count ? k.sub : k.kind === WATER ? `${core.waterOn(data, today.day)} 毫升` : `今天 ${count} 次`;
+      const minutes = k.kind.startsWith("力量") ? `约 ${today.phase.train} 分钟` : k.kind === "快走" ? `${today.phase.walk} 分钟` : k.kind === "户外有氧" ? `${today.phase.outdoor} 分钟` : k.sub;
+      const text = !count ? minutes : k.kind === WATER ? `${core.waterOn(data, today.day)} 毫升` : `今天 ${count} 次`;
       return `<button type="button" data-kind="${k.kind}" class="${k.tone ? `tone-${k.tone}` : ""}${count ? " done" : ""}${k.kind === today.kind && !count ? " suggested" : ""}"><span class="icon">${svg(k)}</span><strong>${k.label}</strong><small>${text}</small></button>`;
     }).join("");
   }
@@ -174,40 +202,35 @@
 
   function renderPlan(now, todays, today) {
     // 管家每天把“今天几点做什么”写进云端（plan.today / plan.tomorrow），日期对得上才显示
-    const schedule = [plan().today, plan().tomorrow].find((x) => x && x.date === today.day && Array.isArray(x.items));
+    const schedule = [plan().today, plan().tomorrow].find((x) => x && x.date === today.day && Array.isArray(x.items)) || ownSchedule(now, today);
     const tips = plan().principles || [];
-    let html = "";
-    if (schedule) {
-      const hm = timeText(now);
-      const seen = {};
-      const rows = schedule.items.map((it) => {
-        const time = String(it.time || "");
-        const timed = /^\d/.test(time);
-        let done = false;
-        if (it.kind === WATER) done = core.waterOn(data, today.day) >= waterTarget();
-        else if (it.kind) {
-          seen[it.kind] = (seen[it.kind] || 0) + 1;
-          done = todays.filter((r) => r.kind === it.kind).length >= seen[it.kind];
-        }
-        return { it, time, state: done ? "done" : timed && it.kind && time <= hm ? "missed" : timed && time > hm ? "later" : "" };
-      });
-      // 到点没做的只有最近一项算“该做了”，更早的算错过
-      const due = rows.map((r) => r.state).lastIndexOf("missed");
-      if (due >= 0) rows[due].state = "due";
-      const next = rows.find((r) => r.state === "later");
-      if (next) next.state = "next";
-      html = `<ul class="schedule">${rows.map(({ it, time, state }, i) => {
-        const moves = Array.isArray(it.moves) ? it.moves : [];
-        const content = `${it.detail ? `<p class="detail">${esc(it.detail)}</p>` : ""}${moves.length ? movesHtml(moves, `${today.day}/${i}`) : ""}`;
-        const action = state === "done" ? '<span class="state">✓ 完成</span>'
-          : findKind(it.kind) && state !== "later" ? `<button class="act" type="button" data-kind="${esc(it.kind)}">${state === "missed" ? "补打卡" : "打卡"}</button>` : "";
-        return `<li class="${state}"><time>${esc(time)}</time><div>${content ? details(`${today.day}/${i}`, esc(it.what), content) : esc(it.what)}</div>${action}</li>`;
-      }).join("")}</ul>`;
-    } else if (today.items.length) {
-      html = movesHtml(today.items, today.day);
-    }
-    el("planHint").textContent = html ? "点开看动作和做法" : "";
-    el("plan").innerHTML = (html || `<p class="empty">${today.kind ? "管家还没同步今天的详细安排。" : "今天没有训练安排，好好休息。"}</p>`)
+    const hm = timeText(now);
+    const seen = {};
+    const rows = schedule.items.map((it) => {
+      const time = String(it.time || "");
+      const timed = /^\d/.test(time);
+      let done = false;
+      if (it.kind === WATER) done = core.waterOn(data, today.day) >= waterTarget();
+      else if (it.kind) {
+        seen[it.kind] = (seen[it.kind] || 0) + 1;
+        done = todays.filter((r) => r.kind === it.kind).length >= seen[it.kind];
+      }
+      return { it, time, state: done ? "done" : timed && it.kind && time <= hm ? "missed" : timed && time > hm ? "later" : "" };
+    });
+    // 到点没做的只有最近一项算“该做了”，更早的算错过
+    const due = rows.map((r) => r.state).lastIndexOf("missed");
+    if (due >= 0) rows[due].state = "due";
+    const next = rows.find((r) => r.state === "later");
+    if (next) next.state = "next";
+    const html = `<ul class="schedule">${rows.map(({ it, time, state }, i) => {
+      const moves = Array.isArray(it.moves) ? it.moves : [];
+      const content = `${it.detail ? `<p class="detail">${esc(it.detail)}</p>` : ""}${moves.length ? movesHtml(moves, `${today.day}/${i}`) : ""}`;
+      const action = state === "done" ? '<span class="state">✓ 完成</span>'
+        : findKind(it.kind) && state !== "later" ? `<button class="act" type="button" data-kind="${esc(it.kind)}">${state === "missed" ? "补打卡" : "打卡"}</button>` : "";
+      return `<li class="${state}"><time>${esc(time)}</time><div>${content ? details(`${today.day}/${i}`, esc(it.what), content) : esc(it.what)}</div>${action}</li>`;
+    }).join("")}</ul>`;
+    el("planHint").textContent = html.includes("<details") ? "点开看动作和做法" : "";
+    el("plan").innerHTML = html
       + (tips.length ? details("principles", "所有动作通用的发力原则", `<ul>${tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`, "principles") : "");
   }
 
@@ -233,9 +256,9 @@
       const items = all.filter((r) => r.day === key);
       const micro = items.filter(isMicro).length;
       strength += items.filter((r) => STRENGTH.includes(r.kind)).length;
-      if (weekdayIndex(d) < 5 && key <= todayKey && (!plan().start || key >= plan().start)) {
+      if (weekdayIndex(d) < 5 && key <= todayKey && (!plan().start || key > plan().start)) {
         workdays += 1;
-        if (micro >= minLine().micro_per_day) microDays += 1;
+        if (micro >= phaseOn(key).micro) microDays += 1;
       }
       const marks = [...new Set(items.filter(isMain).map((r) => r.kind))].slice(0, 2)
         .map((kind) => `<span class="mark${CARDIO.includes(kind) ? " cardio" : ""}">${kind === "快走" ? "走" : kind === "户外有氧" ? "外" : kind.slice(-1)}</span>`).join("");
@@ -243,6 +266,7 @@
       return `<button type="button" data-day="${key}" aria-label="${label}" aria-pressed="${key === selectedDay}" class="${items.length ? "has" : ""}${key === todayKey ? " today" : ""}"${key > todayKey ? " disabled" : ""}><b class="num">${d.getDate()}</b><span class="marks">${marks}</span><span class="dots">${"<i></i>".repeat(Math.min(micro, 4))}</span></button>`;
     }).join("");
 
+    const goal = phaseOn(dayText(last) < todayKey ? dayText(last) : todayKey);
     const items = all.filter((r) => r.day === selectedDay).sort(byAt);
     const date = parseDay(selectedDay);
     const steps = Math.max(0, ...bodyList().filter((b) => b.day === selectedDay).map((b) => Number(b.steps) || 0));
@@ -252,7 +276,7 @@
     el("log").innerHTML = `<div class="pager"><button class="round" type="button" data-move="-1" aria-label="往前"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.500 6-6 6 6 6"/></svg></button><strong>${title}</strong><button class="round" type="button" data-move="1" aria-label="往后"${dayText(last) >= todayKey ? " disabled" : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.500 6 6 6-6 6"/></svg></button></div>
       <div class="days">${[...WEEKDAYS].map((w) => `<small>${w}</small>`).join("")}${"<i></i>".repeat(lead)}${cells}</div>
       <div class="legend"><span><i class="mark" style="font-style:normal">A</i>力量</span><span><i class="mark cardio" style="font-style:normal">走</i>快走 / 户外</span><span class="dots" style="height:auto"><i></i>微运动</span></div>
-      <div class="week-stats"><div>力量训练 <b class="num">${strength}</b>次<small>${view === "week" ? `每周至少 ${minLine().strength_per_week} 次` : "这个月合计"}</small></div><div>微运动达标 <b class="num">${microDays}/${workdays}</b>天<small>工作日每天至少 ${minLine().micro_per_day} 次</small></div></div>
+      <div class="week-stats"><div>力量训练 <b class="num">${strength}</b>次<small>${view === "week" ? goal.strength ? `每周至少 ${goal.strength} 次` : `${goal.name}不作要求` : "这个月合计"}</small></div><div>微运动达标 <b class="num">${microDays}/${workdays}</b>天<small>工作日每天至少 ${goal.micro} 次</small></div></div>
       <div class="day-head"><h3>${selectedDay === todayKey ? "今天" : `${date.getMonth() + 1} 月 ${date.getDate()} 日 周${WEEKDAYS[weekdayIndex(date)]}`}</h3><p>${facts}</p></div>
       ${items.length ? `<ul class="rows">${items.map((r) => `<li><time>${esc(r.at.slice(11))}</time><span>${esc(r.kind)}${r.ml ? ` ${esc(r.ml)} 毫升` : ""}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span><em>${r.source === "网页" ? "网页" : "管家"}</em><button type="button" data-delete="records" data-id="${esc(r.id)}" aria-label="删除 ${esc(r.at.slice(11))} ${esc(r.kind)}">${TRASH}</button></li>`).join("")}</ul>` : `<p class="empty">${selectedDay === todayKey ? "今天还没有记录，从一次微运动开始。" : "这天没有记录。"}</p>`}`;
   }

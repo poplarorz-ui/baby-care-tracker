@@ -51,6 +51,7 @@ html[data-theme="dark"] .sun { display: block; }
 .hero { padding: 22px 20px 20px; border-radius: 24px; color: var(--hero-ink); background: var(--hero); }
 .hero .when { color: var(--hero-soft); font-size: 14px; }
 .hero h2 { margin: 4px 0 0; font-size: 27px; line-height: 1.25; text-wrap: balance; }
+.phase-tip { margin-top: 8px; color: var(--hero-soft); font-size: 14px; }
 .hero .work { display: inline-block; margin-top: 10px; padding: 3px 11px; border-radius: 99px; background: var(--hero-track); font-size: 13px; }
 .hero .go { width: 100%; min-height: 54px; margin-top: 18px; border: 0; border-radius: 16px; color: var(--on-lime); background: var(--lime); font-size: 17px; font-weight: 800; }
 .hero .go.done { color: var(--hero-ink); background: var(--hero-track); }

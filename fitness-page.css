@@ -80,6 +80,11 @@ html[data-theme="dark"] .sun { display: block; }
 .kinds .done small { color: var(--tone); font-weight: 700; }
 
 /* 安排 */
+.plan-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-bottom: 14px; }
+.plan-days button { display: grid; justify-items: center; align-content: center; min-height: 54px; padding: 4px 0; border: 1.5px solid transparent; border-radius: 13px; background: var(--sunk); font-size: 14px; }
+.plan-days small { color: var(--muted); font-size: 12px; }
+.plan-days [aria-pressed="true"] { border-color: var(--green); background: var(--green-soft); font-weight: 700; }
+.plan-title { margin-bottom: 6px; font-size: 15px; }
 .schedule > li { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; padding: 11px 0; border-top: 1px solid var(--line); }
 .schedule > li:first-child { border-top: 0; }
 .schedule > li > time { padding-top: 2px; color: var(--muted); font-size: 14px; }

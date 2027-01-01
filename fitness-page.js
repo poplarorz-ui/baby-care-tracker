@@ -36,6 +36,7 @@
   let cursor = new Date(); // 正在看的周 / 月
   let currentDay = selectedDay;
   let sheet = null; // { type: "check", kind } 或 { type: "delete", list, id, title }
+  let planDay = selectedDay; // 正在看哪天的安排
   let toastTimer = 0;
   const openDetails = new Set(); // 重新渲染时保持展开
 
@@ -110,37 +111,45 @@
 
   /* ---------- 今天 ---------- */
 
-  function todayPlan(now) {
+  function planFor(now) {
     const day = dayText(now);
     const phase = phaseOn(day);
-    if (isStartDay(day)) return { title: "准备日，今天不用练", kind: "", phase };
+    if (isStartDay(day)) return { day, title: "准备日，今天不用练", short: "准备", kind: "", phase };
     const key = phase.week[weekdayIndex(now)];
     if (key === "力量") {
       // 今天练过就显示练的那套；没练过就和上一次交替
       const last = records().filter((r) => STRENGTH.includes(r.kind) && r.day >= (plan().start || "")).sort(byAt).pop();
-      const letter = last ? (last.day === day ? last.kind.slice(-1) : last.kind === "力量A" ? "B" : "A") : "A";
-      return { title: `力量训练 ${letter}`, letter, kind: `力量${letter}`, phase };
+      let letter = last ? (last.day === day ? last.kind.slice(-1) : last.kind === "力量A" ? "B" : "A") : "A";
+      // 看以后的安排：中间每有一个还没练的力量日就换一次
+      for (let d = parseDay(dayText(new Date())); dayText(d) < day; d = addDays(d, 1)) {
+        const key2 = dayText(d);
+        if (last?.day !== key2 && !isStartDay(key2) && phaseOn(key2).week[weekdayIndex(d)] === "力量") letter = letter === "A" ? "B" : "A";
+      }
+      return { day, title: `力量训练 ${letter}`, short: `力量${letter}`, letter, kind: `力量${letter}`, phase };
     }
-    if (key === "快走") return { title: `快走 ${phase.walk} 分钟`, kind: "快走", phase };
-    if (key === "户外") return { title: `户外有氧 ${phase.outdoor} 分钟`, kind: "户外有氧", phase };
-    return { title: "休息日", kind: "", phase };
+    if (key === "快走") return { day, title: `快走 ${phase.walk} 分钟`, short: "快走", kind: "快走", phase };
+    if (key === "户外") return { day, title: `户外有氧 ${phase.outdoor} 分钟`, short: "户外", kind: "户外有氧", phase };
+    return { day, title: "休息日", short: "休息", kind: "", phase };
   }
 
-  // 管家没开、没同步当天安排时，网页按阶段表自己排
-  function ownSchedule(now, today) {
+  // 某一天几点做什么，按阶段表排；管家没开也能看，和管家 schedule_for 的排法一致
+  function scheduleOf(today) {
     const { phase } = today;
-    const items = [];
-    if (weekdayIndex(now) < 5 && !isStartDay(today.day)) {
+    const items = [{ time: "23:00", what: "准备睡觉，睡够 7～8 小时" }];
+    const workday = weekdayIndex(parseDay(today.day)) < 5;
+    if (workday) items.push({ time: "12:30", what: "午饭后走 10～15 分钟" });
+    if (workday && !isStartDay(today.day)) {
       phase.slots.forEach(([time, letter]) => items.push({ time, kind: `微运动${letter}`, what: `工间微运动 ${letter}（约 4 分钟）`, moves: plan().routines?.[letter]?.steps }));
     }
     if (today.letter) {
-      const moves = [...(plan().warmup || []).map((x) => `热身 · ${x}`), ...(plan().strength?.[today.letter] || []).map((x) => x.replace(" × ", ` ${phase.sets} 组 × `))];
-      items.push({ time: plan().trainTime || "19:30", kind: today.kind, what: `力量训练 ${today.letter}（约 ${phase.train} 分钟，每个动作 ${phase.sets} 组）`, moves });
+      const moves = [...(plan().warmup || []).map((x) => `热身 · ${x}`), ...(plan().strength?.[today.letter] || []).map((x) => x.replace(" × ", ` ${phase.sets} 组 × `)), ...(plan().cooldown || []).map((x) => `拉伸 · ${x}`)];
+      items.push({ time: plan().trainTime || "19:30", kind: today.kind, what: `力量训练 ${today.letter}（约 ${phase.train} 分钟，每个动作 ${phase.sets} 组）`, detail: "组间休息 45～75 秒；每组做完还能再做 2～3 个刚好", moves });
     } else if (today.kind) {
-      items.push({ time: (today.kind === "快走" ? plan().trainTime : plan().weekendTime) || "19:30", kind: today.kind, what: today.title, detail: "微喘但还能说完整句子的速度" });
+      items.push({ time: (today.kind === "快走" ? plan().trainTime : plan().weekendTime) || "19:30", kind: today.kind, what: today.title, detail: today.kind === "户外有氧" ? "快走、慢跑、骑行、爬山、打球任选" : "微喘但还能说完整句子的速度" });
     }
     items.push({ time: "全天", kind: WATER, what: `喝水 ${waterTarget()} 毫升` });
-    return { items: items.sort((a, b) => a.time.localeCompare(b.time)) };
+    if (phase.steps) items.push({ time: "全天", what: `走 ${phase.steps + 2000} 步（最低 ${phase.steps}）` });
+    return items.sort((a, b) => (a.time === "全天") - (b.time === "全天") || a.time.localeCompare(b.time));
   }
 
   function ring(ratio, value, label, sub) {
@@ -200,13 +209,16 @@
     }).join("")}</ol>`;
   }
 
-  function renderPlan(now, todays, today) {
-    // 管家每天把“今天几点做什么”写进云端（plan.today / plan.tomorrow），日期对得上才显示
-    const schedule = [plan().today, plan().tomorrow].find((x) => x && x.date === today.day && Array.isArray(x.items)) || ownSchedule(now, today);
+  function renderPlan(now, todays) {
+    const days = Array.from({ length: 7 }, (_, i) => addDays(now, i));
+    el("planDays").innerHTML = days.map((d, i) => `<button type="button" data-plan="${dayText(d)}" aria-pressed="${dayText(d) === planDay}">${["今天", "明天", "后天"][i] || `周${WEEKDAYS[weekdayIndex(d)]}`}<small>${planFor(d).short}</small></button>`).join("");
+    const date = parseDay(planDay);
+    const today = planFor(date);
+    const future = planDay > dayText(now);
     const tips = plan().principles || [];
     const hm = timeText(now);
     const seen = {};
-    const rows = schedule.items.map((it) => {
+    const rows = scheduleOf(today).map((it) => {
       const time = String(it.time || "");
       const timed = /^\d/.test(time);
       let done = false;
@@ -215,7 +227,7 @@
         seen[it.kind] = (seen[it.kind] || 0) + 1;
         done = todays.filter((r) => r.kind === it.kind).length >= seen[it.kind];
       }
-      return { it, time, state: done ? "done" : timed && it.kind && time <= hm ? "missed" : timed && time > hm ? "later" : "" };
+      return { it, time, state: future ? "" : done ? "done" : timed && it.kind && time <= hm ? "missed" : timed && time > hm ? "later" : "" };
     });
     // 到点没做的只有最近一项算“该做了”，更早的算错过
     const due = rows.map((r) => r.state).lastIndexOf("missed");
@@ -226,11 +238,11 @@
       const moves = Array.isArray(it.moves) ? it.moves : [];
       const content = `${it.detail ? `<p class="detail">${esc(it.detail)}</p>` : ""}${moves.length ? movesHtml(moves, `${today.day}/${i}`) : ""}`;
       const action = state === "done" ? '<span class="state">✓ 完成</span>'
-        : findKind(it.kind) && state !== "later" ? `<button class="act" type="button" data-kind="${esc(it.kind)}">${state === "missed" ? "补打卡" : "打卡"}</button>` : "";
+        : !future && findKind(it.kind) && state !== "later" ? `<button class="act" type="button" data-kind="${esc(it.kind)}">${state === "missed" ? "补打卡" : "打卡"}</button>` : "";
       return `<li class="${state}"><time>${esc(time)}</time><div>${content ? details(`${today.day}/${i}`, esc(it.what), content) : esc(it.what)}</div>${action}</li>`;
     }).join("")}</ul>`;
     el("planHint").textContent = html.includes("<details") ? "点开看动作和做法" : "";
-    el("plan").innerHTML = html
+    el("plan").innerHTML = (future ? `<h3 class="plan-title">${date.getMonth() + 1} 月 ${date.getDate()} 日 周${WEEKDAYS[weekdayIndex(date)]} · ${esc(today.title)}</h3>` : "") + html
       + (tips.length ? details("principles", "所有动作通用的发力原则", `<ul>${tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`, "principles") : "");
   }
 
@@ -354,13 +366,14 @@
     const day = dayText(now);
     if (day !== currentDay) { // 页面开着过了零点
       if (selectedDay === currentDay) { selectedDay = day; cursor = now; }
+      if (planDay < day || planDay === currentDay) planDay = day;
       currentDay = day;
     }
     const todays = records().filter((r) => r.day === day).sort(byAt);
-    const today = { ...todayPlan(now), day };
+    const today = planFor(now);
     renderHero(now, todays, today);
     renderKinds(todays, today);
-    renderPlan(now, todays, today);
+    renderPlan(now, todays);
     renderLog(now);
     renderWeight();
   }
@@ -462,6 +475,7 @@
     const { kind, day, move, id } = button.dataset;
     if (kind) openCheck(kind);
     else if (button.dataset.delete) openDelete(button.dataset.delete, id);
+    else if (button.dataset.plan) { planDay = button.dataset.plan; render(); el("planDays").querySelector(`[data-plan="${planDay}"]`)?.focus({ preventScroll: true }); }
     else if (day) { selectedDay = day; renderLog(new Date()); el("log").querySelector(`[data-day="${day}"]`)?.focus({ preventScroll: true }); }
     else if (button.dataset.view) { view = button.dataset.view; cursor = parseDay(selectedDay); renderLog(new Date()); }
     else if (move) {

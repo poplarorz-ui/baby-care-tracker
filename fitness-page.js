@@ -216,8 +216,11 @@
 
   // 那天的训练做了没有（圆环、大按钮、安排都按这个算）：力量日要练力量；快走、爬楼、户外日做哪样运动都行；没睡好减量的都算
   const trainingDone = (todays, today) => todays.filter((r) => isMain(r) && (!today.letter || STRENGTH.includes(r.kind) || r.note?.includes("减量"))).pop();
-  // 饮食三条全做到才算一天；语音记的没有写条数，按全做到算
-  const dietFull = (r) => r.kind === "饮食" && (!/\d\/3/.test(r.note || "") || r.note.includes("3/3"));
+  // 饮食每条都做到才算一天；语音记的没有写条数，按全做到算
+  const dietFull = (r) => {
+    const count = (r.note || "").match(/(\d)\/(\d)/);
+    return r.kind === "饮食" && (!count || count[1] === count[2]);
+  };
 
   function renderHero(now, todays, today) {
     const micro = todays.filter(isMicro).length;
@@ -253,7 +256,7 @@
     if (!goalOn()?.diet) return;
     const diet = todays.filter((r) => r.kind === "饮食").pop();
     const full = todays.some(dietFull);
-    el("kinds").innerHTML += `<button type="button" data-kind="饮食" class="wide${full ? " done" : ""}"><span class="icon">${svg(findKind("饮食"))}</span><span><strong>饮食</strong><small>${full ? "今天三条都做到了" : diet ? `${esc(diet.note)}，改好了可以再记` : "三条都做到了吗？睡前记一下"}</small></span></button>`;
+    el("kinds").innerHTML += `<button type="button" data-kind="饮食" class="wide${full ? " done" : ""}"><span class="icon">${svg(findKind("饮食"))}</span><span><strong>饮食</strong><small>${full ? "今天都做到了" : diet ? `${esc(diet.note)}，改好了可以再记` : "没喝甜饮料、没吃夜宵？睡前记一下"}</small></span></button>`;
   }
 
   /* ---------- 安排和动作做法 ---------- */
@@ -478,7 +481,7 @@
     const scaled = (target) => Math.max(1, Math.ceil((target * daysLeft) / 7));
     const [dietDays, moveDays, outDays] = [goal?.dietDays || 5, 3, 2].map(scaled);
     const row = (count, target, title, sub, kind) => `<li class="${count >= target ? "ok" : ""}"><span class="tick num">${count >= target ? "✓" : `${count}/${target}`}</span><div>${title}<small>${sub}</small></div>${kind ? `<button class="soft" type="button" data-kind="${kind}">记一笔</button>` : ""}</li>`;
-    el("todo").innerHTML = (goal?.diet ? row(daysOf(dietFull), dietDays, `饮食 ${dietDays} 天`, daysLeft < 7 ? "三条都做到才算" : "三条都做到才算，留两天给聚餐", "饮食") : "")
+    el("todo").innerHTML = (goal?.diet ? row(daysOf(dietFull), dietDays, `饮食 ${dietDays} 天`, `${goal.diet.map(esc).join("、")}`, "饮食") : "")
       + row(daysOf(isMain), moveDays, `运动 ${moveDays} 天`, "力量、快走、爬楼梯、户外，打卡后自动算")
       + row(daysOf((r) => r.kind === "出门" || r.kind === "户外有氧"), outDays, `出门 ${outDays} 天`, "散步、聚会、带娃出去，户外有氧也算", "出门")
       + row(news.length, 1, "试 1 件新事", news.length ? esc(news[news.length - 1].note) : wait > 0 ? `${wait} 天后开始，想先试也行` : "没做过的都算，记一句感受", "新事");
@@ -584,9 +587,10 @@
       if (Number(values.get("floors")) > 0) record.note = `${Math.round(Number(values.get("floors")))} 层`;
       if (values.get("tired")) record.note = [record.note, "减量"].filter(Boolean).join(" · ");
       if (current.kind === "饮食") {
-        const count = [0, 1, 2].filter((i) => values.get(`diet${i}`)).length;
+        const total = goalOn().diet.length;
+        const count = goalOn().diet.filter((_, i) => values.get(`diet${i}`)).length;
         if (!count) { fail("做到哪条就勾哪条；今天都没做到就不用记。"); return; }
-        record.note = `做到 ${count}/3 条`;
+        record.note = `做到 ${count}/${total} 条`;
       }
       if (values.get("text")) record.note = values.get("text").trim();
       if (current.kind === "新事" && !record.note) { fail("写一句试了什么。"); return; }
